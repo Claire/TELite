@@ -1,0 +1,434 @@
+import Cocoa
+import Carbon.HIToolbox
+
+// CGEvent tap callback — must be a C function (global in Swift)
+private func eventTapCallback(
+    proxy: CGEventTapProxy,
+    type: CGEventType,
+    event: CGEvent,
+    refcon: UnsafeMutableRawPointer?
+) -> Unmanaged<CGEvent>? {
+    guard let refcon else { return Unmanaged.passRetained(event) }
+    let tap = Unmanaged<EventTap>.fromOpaque(refcon).takeUnretainedValue()
+    return tap.handle(proxy: proxy, type: type, event: event)
+}
+
+class EventTap {
+    static let shared = EventTap()
+
+    private var tapPort: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+    private(set) var isEnabled = false
+
+    // Rolling abbreviation accumulation buffer
+    private var buffer = ""
+
+    // Suppress re-entry while injecting text
+    private var injecting = false
+
+    private init() {}
+
+    // MARK: - Start / Stop
+
+    func start() -> Bool {
+        guard checkAccessibility() else { return false }
+
+        let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
+                              | (1 << CGEventType.leftMouseDown.rawValue)
+                              | (1 << CGEventType.rightMouseDown.rawValue)
+                              | (1 << CGEventType.tapDisabledByTimeout.rawValue)
+
+        tapPort = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: eventTapCallback,
+            userInfo: Unmanaged.passRetained(self).toOpaque()
+        )
+        guard let port = tapPort else {
+            NSLog("TELite: CGEvent.tapCreate returned nil — Accessibility permission likely not granted")
+            return false
+        }
+        NSLog("TELite: event tap created successfully")
+        runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
+        isEnabled = true
+        return true
+    }
+
+    func stop() {
+        if let port = tapPort {
+            CGEvent.tapEnable(tap: port, enable: false)
+            if let src = runLoopSource {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
+            }
+        }
+        tapPort = nil
+        runLoopSource = nil
+        isEnabled = false
+        buffer = ""
+    }
+
+    func toggleEnabled(_ on: Bool) {
+        guard let port = tapPort else { return }
+        CGEvent.tapEnable(tap: port, enable: on)
+        isEnabled = on
+    }
+
+    // MARK: - Event handling (called on main thread via run loop)
+
+    func handle(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        // Re-enable tap if macOS disabled it due to timeout
+        if type == .tapDisabledByTimeout, let port = tapPort {
+            CGEvent.tapEnable(tap: port, enable: true)
+            return Unmanaged.passRetained(event)
+        }
+
+        // Mouse resets the buffer
+        if type == .leftMouseDown || type == .rightMouseDown {
+            buffer = ""
+            return Unmanaged.passRetained(event)
+        }
+
+        guard type == .keyDown, !injecting else {
+            return Unmanaged.passRetained(event)
+        }
+
+        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+        let flags = event.flags
+
+        // Reset buffer on navigation / modifier-combo keys
+        if isNavigationKey(keyCode) || flags.contains(.maskCommand) || flags.contains(.maskControl) {
+            buffer = ""
+            return Unmanaged.passRetained(event)
+        }
+
+        // Backspace: remove last character from buffer
+        if keyCode == kVK_Delete {
+            if !buffer.isEmpty { buffer.removeLast() }
+            return Unmanaged.passRetained(event)
+        }
+
+        // Escape: clear buffer
+        if keyCode == kVK_Escape {
+            buffer = ""
+            return Unmanaged.passRetained(event)
+        }
+
+        guard let char = characterFor(event: event), !char.isEmpty else {
+            return Unmanaged.passRetained(event)
+        }
+
+        // Append and trim to longest known abbreviation
+        buffer.append(contentsOf: char)
+        let maxLen = max(SnippetStore.shared.longestAbbreviationLength, 1)
+        if buffer.count > maxLen {
+            buffer = String(buffer.suffix(maxLen))
+        }
+
+        // Test every suffix of the buffer against the snippet index
+        for length in stride(from: buffer.count, through: 1, by: -1) {
+            let candidate = String(buffer.suffix(length))
+            if let snippet = SnippetStore.shared.match(buffer: candidate) {
+                buffer = ""
+                injecting = true
+                triggerExpansion(snippet: snippet, abbrevLength: length)
+                return nil
+            }
+        }
+
+        return Unmanaged.passRetained(event)
+    }
+
+    // MARK: - Expansion orchestration
+
+    private func triggerExpansion(snippet: Snippet, abbrevLength: Int) {
+        let snip = snippet
+        // The trigger key was suppressed; abbrevLength-1 chars are in the focused field.
+        let deleteCount = abbrevLength - 1
+
+        // Brief delay so the focused app's AX accessibility tree reflects the
+        // keystrokes that arrived just before this trigger (the abbreviation chars).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            guard let self else { return }
+
+            switch snip.snippetType {
+            case 0:
+                let template = snip.content
+                if FillInParser.hasFillIns(template) {
+                    // Fill-ins: show form first, then AX-inject the result
+                    self.handleFillIn(template: template, snippet: snip, deleteCount: deleteCount)
+                } else {
+                    let expanded = MacroExpander.expand(template, abbreviation: snip.abbreviation)
+                    self.injectExpansion(expanded, deleteCount: deleteCount)
+                }
+            case 2, 3:
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        let result = try ScriptRunner.run(snip)
+                        DispatchQueue.main.async { self.injectExpansion(result, deleteCount: deleteCount) }
+                    } catch {
+                        DispatchQueue.main.async {
+                            self.showError("Snippet '\(snip.label)' failed:\n\(error.localizedDescription)")
+                        }
+                    }
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    // MARK: - Fill-in form
+
+    private func handleFillIn(template: String, snippet: Snippet, deleteCount: Int) {
+        let vc = FillInWindowController()
+        vc.show(template: template, snippetLabel: snippet.label) { [weak self] values in
+            guard let self else { return }
+            guard let values else { return }
+            var text = FillInParser.substitute(template, values: values)
+            text = MacroExpander.expand(text, abbreviation: snippet.abbreviation)
+            self.injectExpansion(text, deleteCount: deleteCount)
+        }
+    }
+
+    // MARK: - Text injection
+
+    // Primary: AX API (reliable for native apps, TextEdit, etc.)
+    // Fallback: Shift+Left select + Cmd+V paste (Chrome, Electron, etc.)
+    // NOTE: injecting=true is already set by the caller (handle) before this runs.
+    private func injectExpansion(_ text: String, deleteCount: Int) {
+        guard !text.isEmpty else { injecting = false; return }
+
+        let (textParts, keyParts) = splitKeyMacros(text)
+        let firstChunk = textParts.first ?? ""
+        let remainingParts = Array(textParts.dropFirst())
+
+        // Try AX injection first (sets selection over the abbreviation and replaces it)
+        if tryAXInject(expansion: firstChunk, deleteCount: deleteCount) {
+            // AX succeeded — handle remaining %key: macros and trailing text chunks
+            processRemainingParts(remainingParts, keyParts: keyParts)
+        } else {
+            // AX failed (Chrome, Electron, etc.) — fall back to pasteboard paste
+            pasteExpansion(text: text, deleteCount: deleteCount)
+        }
+    }
+
+    // AX: extend selection backward by deleteCount, replace with expansion
+    @discardableResult
+    private func tryAXInject(expansion: String, deleteCount: Int) -> Bool {
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedAppRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide,
+              kAXFocusedApplicationAttribute as CFString, &focusedAppRef) == .success,
+              let focusedApp = focusedAppRef else { return false }
+
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(focusedApp as! AXUIElement,
+              kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let focused = focusedRef else { return false }
+
+        let element = focused as! AXUIElement
+
+        // Get current insertion-point range
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString,
+                                            &rangeRef) == .success,
+              let rv = rangeRef else { return false }
+
+        var range = CFRange(location: 0, length: 0)
+        guard AXValueGetValue(rv as! AXValue, .cfRange, &range) else { return false }
+
+        // Extend selection backward to cover the abbreviation chars already in the field
+        let newLocation = max(0, range.location - deleteCount)
+        let newLength = deleteCount + range.length
+        var newRange = CFRange(location: newLocation, length: newLength)
+        guard let newRangeVal = AXValueCreate(.cfRange, &newRange) else { return false }
+        guard AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString,
+                                           newRangeVal) == .success else { return false }
+
+        // Replace the selection with the expansion text
+        guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString,
+                                           expansion as CFTypeRef) == .success else { return false }
+        return true
+    }
+
+    // After AX injection of the first chunk, send any %key: macros and append trailing text
+    private func processRemainingParts(_ textParts: [String], keyParts: [String]) {
+        func doNext(_ idx: Int) {
+            if idx >= keyParts.count && idx >= textParts.count {
+                injecting = false
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                if idx < keyParts.count { self.sendKeyMacro(keyParts[idx]) }
+                if idx < textParts.count, !textParts[idx].isEmpty {
+                    self.tryAXInject(expansion: textParts[idx], deleteCount: 0)
+                }
+                doNext(idx + 1)
+            }
+        }
+        if keyParts.isEmpty && textParts.isEmpty {
+            injecting = false
+        } else {
+            doNext(0)
+        }
+    }
+
+    // Pasteboard fallback (Chrome, etc.): select backward then paste
+    // NOTE: injecting=true already set by caller.
+    private func pasteExpansion(text: String, deleteCount: Int) {
+        let (textParts, keyParts) = splitKeyMacros(text)
+        let pb = NSPasteboard.general
+        let savedItems = pb.pasteboardItems?.map { item -> NSPasteboardItem in
+            let copy = NSPasteboardItem()
+            for type in item.types {
+                if let data = item.data(forType: type) { copy.setData(data, forType: type) }
+            }
+            return copy
+        } ?? []
+
+        // Select the abbreviation chars that are still in the field
+        if deleteCount > 0 { selectPrecedingChars(deleteCount) }
+
+        func doNextPart(_ idx: Int) {
+            if idx >= textParts.count {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    pb.clearContents()
+                    if !savedItems.isEmpty { pb.writeObjects(savedItems) }
+                    self.injecting = false
+                }
+                return
+            }
+            let chunk = textParts[idx]
+            if !chunk.isEmpty {
+                pb.clearContents()
+                pb.setString(chunk, forType: .string)
+                sendCmdV()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                if idx < keyParts.count { self.sendKeyMacro(keyParts[idx]) }
+                doNextPart(idx + 1)
+            }
+        }
+        doNextPart(0)
+    }
+
+    // Split "hello%key:tab%world" into (["hello","world"], ["tab"])
+    private func splitKeyMacros(_ text: String) -> ([String], [String]) {
+        var texts: [String] = []
+        var keys: [String] = []
+        let parts = text.components(separatedBy: "%key:")
+        texts.append(parts[0])
+        for part in parts.dropFirst() {
+            if let end = part.range(of: "%") {
+                keys.append(String(part[part.startIndex..<end.lowerBound]))
+                texts.append(String(part[end.upperBound...]))
+            } else {
+                texts.append(part)
+            }
+        }
+        return (texts, keys)
+    }
+
+    // MARK: - Keystrokes
+
+    private func sendCmdV() {
+        let src = CGEventSource(stateID: .combinedSessionState)
+        if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true) {
+            down.flags = .maskCommand
+            down.post(tap: .cgAnnotatedSessionEventTap)
+        }
+        if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) {
+            up.flags = .maskCommand
+            up.post(tap: .cgAnnotatedSessionEventTap)
+        }
+    }
+
+    // Extend selection leftward by N chars — Cmd+V then replaces the selection.
+    // Works in Chrome, Safari, native fields, and Terminal (unlike CGEvent Delete).
+    private func selectPrecedingChars(_ count: Int) {
+        let src = CGEventSource(stateID: .combinedSessionState)
+        for _ in 0..<count {
+            if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: true) {
+                down.flags = .maskShift
+                down.post(tap: .cgAnnotatedSessionEventTap)
+            }
+            if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: false) {
+                up.flags = .maskShift
+                up.post(tap: .cgAnnotatedSessionEventTap)
+            }
+        }
+    }
+
+    private func sendBackspaces(_ count: Int) {
+        let src = CGEventSource(stateID: .combinedSessionState)
+        for _ in 0..<count {
+            if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Delete), keyDown: true) {
+                down.flags = []
+                down.post(tap: .cgAnnotatedSessionEventTap)
+            }
+            if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Delete), keyDown: false) {
+                up.flags = []
+                up.post(tap: .cgAnnotatedSessionEventTap)
+            }
+        }
+    }
+
+    private func sendKeyMacro(_ key: String) {
+        let src = CGEventSource(stateID: .combinedSessionState)
+        let vk: CGKeyCode?
+        switch key.lowercased() {
+        case "tab":    vk = CGKeyCode(kVK_Tab)
+        case "enter":  vk = CGKeyCode(kVK_Return)
+        case "return": vk = CGKeyCode(kVK_Return)
+        case "esc":    vk = CGKeyCode(kVK_Escape)
+        default:       vk = nil
+        }
+        guard let code = vk else { return }
+        if let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true) {
+            down.flags = []
+            down.post(tap: .cgAnnotatedSessionEventTap)
+        }
+        if let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) {
+            up.flags = []
+            up.post(tap: .cgAnnotatedSessionEventTap)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func characterFor(event: CGEvent) -> String? {
+        var actualLen = 0
+        var buf = [UniChar](repeating: 0, count: 8)
+        event.keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &actualLen, unicodeString: &buf)
+        guard actualLen > 0 else { return nil }
+        return String(utf16CodeUnits: Array(buf.prefix(actualLen)), count: actualLen)
+    }
+
+    private func isNavigationKey(_ keyCode: Int64) -> Bool {
+        let nav: Set<Int64> = [
+            Int64(kVK_LeftArrow), Int64(kVK_RightArrow),
+            Int64(kVK_UpArrow), Int64(kVK_DownArrow),
+            Int64(kVK_Home), Int64(kVK_End),
+            Int64(kVK_PageUp), Int64(kVK_PageDown),
+            Int64(kVK_ForwardDelete),
+        ]
+        return nav.contains(keyCode)
+    }
+
+    private func checkAccessibility() -> Bool {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
+    private func showError(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "TELite Script Error"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.runModal()
+    }
+}
