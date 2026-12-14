@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 
 class PreferencesWindowController: NSWindowController, NSTableViewDelegate, NSTableViewDataSource {
 
@@ -11,18 +12,23 @@ class PreferencesWindowController: NSWindowController, NSTableViewDelegate, NSTa
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    override func loadWindow() {
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 700, height: 480),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        win.title = "TELite — Snippets"
-        win.isReleasedWhenClosed = false
-        win.center()
-        self.window = win
-        buildUI(in: win)
+    override func showWindow(_ sender: Any?) {
+        if window == nil {
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 760, height: 500),
+                styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "TELite — Snippets"
+            win.isReleasedWhenClosed = false
+            win.center()
+            self.window = win
+            buildUI(in: win)
+        }
+        tableView.reloadData()
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
     }
 
     private func buildUI(in window: NSWindow) {
@@ -191,19 +197,23 @@ class SnippetEditorWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    override func loadWindow() {
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        win.title = existingSnippet == nil ? "New Snippet" : "Edit Snippet"
-        win.isReleasedWhenClosed = false
-        win.center()
-        self.window = win
-        buildForm(in: win)
-        if let s = existingSnippet { populate(s) }
+    override func showWindow(_ sender: Any?) {
+        if window == nil {
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = existingSnippet == nil ? "New Snippet" : "Edit Snippet"
+            win.isReleasedWhenClosed = false
+            win.center()
+            self.window = win
+            buildForm(in: win)
+            if let s = existingSnippet { populate(s) }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
     }
 
     private func buildForm(in window: NSWindow) {
@@ -320,5 +330,121 @@ class SnippetEditorWindowController: NSWindowController {
     @objc private func cancel() {
         window?.close()
         completion?(nil)
+    }
+}
+
+// MARK: - Settings window (Open at Login, etc.)
+
+class SettingsWindowController: NSWindowController {
+
+    private var loginCheckbox: NSButton!
+
+    override func showWindow(_ sender: Any?) {
+        if window == nil {
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 360, height: 140),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "TELite Settings"
+            win.isReleasedWhenClosed = false
+            win.center()
+            self.window = win
+            buildUI(in: win)
+        }
+        loginCheckbox?.state = openAtLoginEnabled ? .on : .off
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func buildUI(in window: NSWindow) {
+        guard let cv = window.contentView else { return }
+
+        loginCheckbox = NSButton(checkboxWithTitle: "Open at Login", target: self,
+                                  action: #selector(toggleOpenAtLogin))
+        loginCheckbox.translatesAutoresizingMaskIntoConstraints = false
+        loginCheckbox.state = openAtLoginEnabled ? .on : .off
+
+        let note = NSTextField(wrappingLabelWithString:
+            "When enabled, TELite starts automatically each time you log in.")
+        note.translatesAutoresizingMaskIntoConstraints = false
+        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        note.textColor = .secondaryLabelColor
+
+        cv.addSubview(loginCheckbox)
+        cv.addSubview(note)
+
+        NSLayoutConstraint.activate([
+            loginCheckbox.topAnchor.constraint(equalTo: cv.topAnchor, constant: 24),
+            loginCheckbox.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 20),
+
+            note.topAnchor.constraint(equalTo: loginCheckbox.bottomAnchor, constant: 6),
+            note.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 20),
+            note.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -20),
+        ])
+    }
+
+    @objc private func toggleOpenAtLogin() {
+        let enable = loginCheckbox.state == .on
+        setOpenAtLogin(enable)
+        // Reflect the actual persisted state (in case registration failed)
+        loginCheckbox.state = openAtLoginEnabled ? .on : .off
+    }
+
+    // MARK: - Open at Login implementation
+
+    private var openAtLoginEnabled: Bool {
+        if #available(macOS 13.0, *) {
+            return SMAppService.mainApp.status == .enabled
+        } else {
+            return UserDefaults.standard.bool(forKey: "openAtLogin")
+        }
+    }
+
+    private func setOpenAtLogin(_ enable: Bool) {
+        if #available(macOS 13.0, *) {
+            do {
+                if enable {
+                    try SMAppService.mainApp.register()
+                } else {
+                    try SMAppService.mainApp.unregister()
+                }
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Could not \(enable ? "enable" : "disable") Open at Login"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+        } else {
+            // macOS 12: write / remove a LaunchAgent plist
+            installLaunchAgent(enable)
+        }
+    }
+
+    private func installLaunchAgent(_ enable: Bool) {
+        let agentsDir = URL(fileURLWithPath: ("~/Library/LaunchAgents" as NSString).expandingTildeInPath)
+        let plistURL  = agentsDir.appendingPathComponent("com.telite.textexpanderlite.plist")
+        let fm = FileManager.default
+
+        if !enable {
+            try? fm.removeItem(at: plistURL)
+            UserDefaults.standard.set(false, forKey: "openAtLogin")
+            return
+        }
+
+        guard let execURL = Bundle.main.executableURL else { return }
+        let plist: [String: Any] = [
+            "Label": "com.telite.textexpanderlite",
+            "ProgramArguments": [execURL.path],
+            "RunAtLoad": true,
+            "KeepAlive": false,
+        ]
+        try? fm.createDirectory(at: agentsDir, withIntermediateDirectories: true)
+        if let data = try? PropertyListSerialization.data(fromPropertyList: plist,
+                                                          format: .xml, options: 0) {
+            try? data.write(to: plistURL)
+            UserDefaults.standard.set(true, forKey: "openAtLogin")
+        }
     }
 }

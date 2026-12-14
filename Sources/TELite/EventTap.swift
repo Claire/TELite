@@ -46,11 +46,7 @@ class EventTap {
             callback: eventTapCallback,
             userInfo: Unmanaged.passRetained(self).toOpaque()
         )
-        guard let port = tapPort else {
-            NSLog("TELite: CGEvent.tapCreate returned nil — Accessibility permission likely not granted")
-            return false
-        }
-        NSLog("TELite: event tap created successfully")
+        guard let port = tapPort else { return false }
         runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)

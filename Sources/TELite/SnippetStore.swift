@@ -24,7 +24,6 @@ class SnippetStore {
     func load(_ newSnippets: [Snippet]) {
         snippets = newSnippets
         rebuildIndex()
-        NSLog("TELite: loaded \(snippets.count) snippets, longestAbbrev=\(longestAbbreviationLength)")
     }
 
     func match(buffer: String) -> Snippet? {

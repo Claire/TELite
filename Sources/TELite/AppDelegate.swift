@@ -1,16 +1,16 @@
 import AppKit
+import ServiceManagement
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var statusItem: NSStatusItem?
     private var prefsWindowController: PreferencesWindowController?
+    private var settingsWindowController: SettingsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusBarItem()
         autoImportIfNeeded()
 
-        // Start the event tap. If Accessibility permission is not yet granted,
-        // AXIsProcessTrustedWithOptions will show the system prompt; we'll retry on next launch.
         if !EventTap.shared.start() {
             showAccessibilityNeededAlert()
         }
@@ -23,8 +23,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem?.button else { return }
         button.title = "⌨"
         button.toolTip = "TELite — Text Expander"
-        button.action = #selector(statusBarClicked)
-        button.target = self
+        // Assign a persistent menu; NSMenuDelegate rebuilds it before each display.
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem?.menu = menu
         updateButtonTitle()
     }
 
@@ -32,13 +34,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.button?.title = EventTap.shared.isEnabled ? "⌨" : "⌨̶"
     }
 
-    @objc private func statusBarClicked() {
-        buildMenu().popUp(positioning: nil, at: statusItem?.button?.frame.origin ?? .zero,
-                         in: statusItem?.button?.window?.contentView)
-    }
+    // MARK: - NSMenuDelegate
 
-    private func buildMenu() -> NSMenu {
-        let menu = NSMenu()
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
 
         let toggleItem = NSMenuItem(
             title: EventTap.shared.isEnabled ? "Disable Expansion" : "Enable Expansion",
@@ -50,13 +49,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let prefsItem = NSMenuItem(title: "Snippets…", action: #selector(showPreferences), keyEquivalent: ",")
-        prefsItem.target = self
-        menu.addItem(prefsItem)
+        let snippetsItem = NSMenuItem(title: "Snippets…", action: #selector(showPreferences), keyEquivalent: ",")
+        snippetsItem.target = self
+        menu.addItem(snippetsItem)
 
         let importItem = NSMenuItem(title: "Import TextExpander backup…", action: #selector(importBackup), keyEquivalent: "")
         importItem.target = self
         menu.addItem(importItem)
+
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: "")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
 
         menu.addItem(.separator())
 
@@ -68,27 +71,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         let quitItem = NSMenuItem(title: "Quit TELite", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quitItem)
-
-        return menu
     }
 
     // MARK: - Actions
 
     @objc private func toggleExpansion() {
-        let newState = !EventTap.shared.isEnabled
-        EventTap.shared.toggleEnabled(newState)
+        EventTap.shared.toggleEnabled(!EventTap.shared.isEnabled)
         updateButtonTitle()
     }
 
-    @objc private func showPreferences() {
+    @objc func showPreferences() {
         if prefsWindowController == nil {
             prefsWindowController = PreferencesWindowController()
         }
         prefsWindowController?.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc func showSettings() {
+        if settingsWindowController == nil {
+            settingsWindowController = SettingsWindowController()
+        }
+        settingsWindowController?.showWindow(nil)
     }
 
     @objc private func importBackup() {
+        NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -102,7 +109,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     let alert = NSAlert()
                     alert.messageText = "Import complete"
-                    alert.informativeText = "\(snippets.count) snippets loaded (plain text, AppleScript, JavaScript)."
+                    alert.informativeText = "\(snippets.count) snippets loaded."
                     alert.runModal()
                 }
             } catch {
@@ -119,33 +126,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Auto-import
 
     private func autoImportIfNeeded() {
-        // On first launch, auto-import the most recent .textexpandersettings if found
         guard SnippetStore.shared.snippets.isEmpty else { return }
 
-        let settingsPath = ("~/Library/Application Support/TextExpander" as NSString).expandingTildeInPath
-        let settingsURL = URL(fileURLWithPath: settingsPath)
+        let convertURL = URL(fileURLWithPath: ("~/code/myScripts/TextExpanderConvert" as NSString).expandingTildeInPath)
+        let libraryURL  = URL(fileURLWithPath: ("~/Library/Application Support/TextExpander" as NSString).expandingTildeInPath)
 
-        // Also try the user's TextExpanderConvert folder
-        let convertPath = ("~/code/myScripts/TextExpanderConvert" as NSString).expandingTildeInPath
-        let convertURL = URL(fileURLWithPath: convertPath)
-
-        for base in [convertURL, settingsURL] {
+        for base in [convertURL, libraryURL] {
             guard FileManager.default.fileExists(atPath: base.path) else { continue }
             if let snippets = try? ImportController.importBundle(at: base), !snippets.isEmpty {
-                SnippetStore.shared.load(snippets)
-                return
+                SnippetStore.shared.load(snippets); return
             }
-            // Scan for .textexpandersettings bundles inside this folder
-            if let contents = try? FileManager.default.contentsOfDirectory(
-                at: base, includingPropertiesForKeys: nil) {
-                let bundles = contents.filter {
-                    $0.pathExtension == "textexpandersettings" || $0.pathExtension == "textexpanderbackup"
-                }.sorted { $0.lastPathComponent > $1.lastPathComponent }  // most recent first
+            if let contents = try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil) {
+                let bundles = contents
+                    .filter { $0.pathExtension == "textexpandersettings" || $0.pathExtension == "textexpanderbackup" }
+                    .sorted { $0.lastPathComponent > $1.lastPathComponent }
                 if let first = bundles.first,
                    let snippets = try? ImportController.importBundle(at: first),
                    !snippets.isEmpty {
-                    SnippetStore.shared.load(snippets)
-                    return
+                    SnippetStore.shared.load(snippets); return
                 }
             }
         }
