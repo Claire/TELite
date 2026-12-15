@@ -46,7 +46,8 @@ class ImportController {
                 label: s["label"] as? String ?? abbrev,
                 caseInsensitive: caseInsensitive,
                 snippetType: snippetType,
-                groupName: groupName
+                groupName: groupName,
+                isEnabled: true
             )
             result.append(snippet)
         }

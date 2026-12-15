@@ -7,20 +7,22 @@ class PreferencesWindowController: NSWindowController,
                                     NSOutlineViewDelegate,
                                     NSOutlineViewDataSource,
                                     NSTextViewDelegate,
-                                    NSTextFieldDelegate {
+                                    NSTextFieldDelegate,
+                                    NSSplitViewDelegate {
 
     // Left panel
     private var outlineView: NSOutlineView!
     private var filterField: NSSearchField!
 
-    // Right panel — content
+    // Right panel content
+    private var rightVSplit: NSSplitView!
     private var contentTypePopup: NSPopUpButton!
     private var contentTextView: NSTextView!
 
-    // Right panel — preview
+    // Right panel preview
     private var previewTextField: NSTextField!
 
-    // Right panel — metadata
+    // Right panel metadata
     private var labelField: NSTextField!
     private var abbreviationModePopup: NSPopUpButton!
     private var abbreviationField: NSTextField!
@@ -31,13 +33,19 @@ class PreferencesWindowController: NSWindowController,
     private var filterText = ""
     private var selectedSnippet: Snippet?
 
+    // Persist which groups are collapsed across window open/close
+    private var collapsedGroups: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "TELite.collapsedGroups") ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: "TELite.collapsedGroups") }
+    }
+
     // MARK: - showWindow
 
     override func showWindow(_ sender: Any?) {
         if window == nil { createWindow() }
         rebuildData()
         outlineView.reloadData()
-        expandAllGroups()
+        restoreExpansionState()
         updateRightPanel()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -79,26 +87,40 @@ class PreferencesWindowController: NSWindowController,
             || s.content.lowercased().contains(q)
     }
 
-    private func expandAllGroups() {
-        for g in groups { outlineView.expandItem(g) }
+    // Expand groups that weren't collapsed; collapse the rest
+    private func restoreExpansionState() {
+        let collapsed = collapsedGroups
+        for g in groups {
+            if collapsed.contains(g) {
+                outlineView.collapseItem(g)
+            } else {
+                outlineView.expandItem(g)
+            }
+        }
+    }
+
+    private func saveExpansionState() {
+        var collapsed = Set<String>()
+        for g in groups {
+            if !outlineView.isItemExpanded(g) { collapsed.insert(g) }
+        }
+        collapsedGroups = collapsed
     }
 
     // MARK: - Build UI
 
     private func buildUI(in cv: NSView) {
-        // Top toolbar
         let toolbar = buildToolbar()
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         cv.addSubview(toolbar)
 
-        // Thin separator below toolbar
         let toolSep = makeSep()
         cv.addSubview(toolSep)
 
-        // Main horizontal split
         let hSplit = NSSplitView()
         hSplit.isVertical = true
         hSplit.dividerStyle = .thin
+        hSplit.delegate = self
         hSplit.translatesAutoresizingMaskIntoConstraints = false
         cv.addSubview(hSplit)
 
@@ -131,7 +153,7 @@ class PreferencesWindowController: NSWindowController,
     private func buildToolbar() -> NSView {
         let bar = NSView()
 
-        func toolItem(sfSymbol: String, label: String, action: Selector) -> NSView {
+        func toolItem(_ sfSymbol: String, _ label: String, _ action: Selector) -> NSView {
             let img = NSImage(systemSymbolName: sfSymbol, accessibilityDescription: label)
             let btn = NSButton(image: img ?? NSImage(), target: self, action: action)
             btn.bezelStyle = .texturedRounded
@@ -154,10 +176,12 @@ class PreferencesWindowController: NSWindowController,
             return stack
         }
 
-        let newSnippet = toolItem(sfSymbol: "plus", label: "New Snippet", action: #selector(addSnippet))
-        let newGroup   = toolItem(sfSymbol: "folder.badge.plus", label: "New Group", action: #selector(addGroup))
-        let deleteItem = toolItem(sfSymbol: "trash", label: "Delete", action: #selector(deleteSelected))
-        let importItem = toolItem(sfSymbol: "square.and.arrow.down", label: "Import", action: #selector(importAction))
+        let newSnippet  = toolItem("plus",                    "New Snippet",  #selector(addSnippet))
+        let newGroup    = toolItem("folder.badge.plus",       "New Group",    #selector(addGroup))
+        let deleteItem  = toolItem("trash",                   "Delete",       #selector(deleteSelected))
+        let importItem  = toolItem("square.and.arrow.down",   "Import",       #selector(importAction))
+        let expandAll   = toolItem("arrow.down.right.and.arrow.up.left", "Expand All",   #selector(expandAll))
+        let collapseAll = toolItem("arrow.up.left.and.arrow.down.right", "Collapse All", #selector(collapseAll))
 
         filterField = NSSearchField()
         filterField.placeholderString = "Filter"
@@ -165,10 +189,16 @@ class PreferencesWindowController: NSWindowController,
         filterField.target = self
         filterField.action = #selector(filterChanged(_:))
 
-        let leftStack = NSStackView(views: [newSnippet, newGroup, deleteItem, importItem])
+        let leftStack = NSStackView(views: [newSnippet, newGroup, deleteItem, importItem,
+                                             NSView(), expandAll, collapseAll])
         leftStack.orientation = .horizontal
-        leftStack.spacing = 12
+        leftStack.spacing = 10
         leftStack.translatesAutoresizingMaskIntoConstraints = false
+
+        // Flexible spacer
+        if let spacer = leftStack.arrangedSubviews[4] as? NSView {
+            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        }
 
         bar.addSubview(leftStack)
         bar.addSubview(filterField)
@@ -215,7 +245,6 @@ class PreferencesWindowController: NSWindowController,
         outlineView.outlineTableColumn = col
         scroll.documentView = outlineView
 
-        // Bottom bar
         let bottomBar = buildLeftBottomBar()
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
         pane.addSubview(bottomBar)
@@ -247,22 +276,32 @@ class PreferencesWindowController: NSWindowController,
         bar.wantsLayer = true
         bar.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
 
-        let addBtn = NSButton(title: "", target: self, action: #selector(addSnippet))
-        if let img = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Snippet") {
-            addBtn.image = img
-        } else {
-            addBtn.title = "+"
+        func smallBtn(_ sym: String, _ tip: String, _ sel: Selector) -> NSButton {
+            let b = NSButton(image: NSImage(systemSymbolName: sym, accessibilityDescription: tip) ?? NSImage(),
+                             target: self, action: sel)
+            b.bezelStyle = .roundRect
+            b.toolTip = tip
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            return b
         }
-        addBtn.bezelStyle = .roundRect
-        addBtn.toolTip = "New Snippet"
-        addBtn.translatesAutoresizingMaskIntoConstraints = false
+
+        let addBtn  = smallBtn("plus",   "New Snippet", #selector(addSnippet))
+        let expBtn  = smallBtn("arrow.down.right.and.arrow.up.left", "Expand All",   #selector(expandAll))
+        let colBtn  = smallBtn("arrow.up.left.and.arrow.down.right", "Collapse All", #selector(collapseAll))
+
         bar.addSubview(addBtn)
+        bar.addSubview(expBtn)
+        bar.addSubview(colBtn)
 
         NSLayoutConstraint.activate([
             addBtn.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 6),
             addBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-            addBtn.widthAnchor.constraint(equalToConstant: 22),
-            addBtn.heightAnchor.constraint(equalToConstant: 22),
+            expBtn.leadingAnchor.constraint(equalTo: addBtn.trailingAnchor, constant: 4),
+            expBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            colBtn.leadingAnchor.constraint(equalTo: expBtn.trailingAnchor, constant: 4),
+            colBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
         ])
         return bar
     }
@@ -273,46 +312,48 @@ class PreferencesWindowController: NSWindowController,
         let pane = NSView()
         pane.translatesAutoresizingMaskIntoConstraints = false
 
-        // Content + preview in a vertical split; metadata fixed at bottom
-        let vSplit = NSSplitView()
-        vSplit.isVertical = false
-        vSplit.dividerStyle = .thin
-        vSplit.translatesAutoresizingMaskIntoConstraints = false
-        pane.addSubview(vSplit)
+        // Vertical split: content (top) and preview (bottom)
+        rightVSplit = NSSplitView()
+        rightVSplit.isVertical = false
+        rightVSplit.dividerStyle = .thin
+        rightVSplit.delegate = self
+        rightVSplit.translatesAutoresizingMaskIntoConstraints = false
+        pane.addSubview(rightVSplit)
 
-        let contentSection = buildContentSection()
-        let previewSection  = buildPreviewSection()
-        vSplit.addArrangedSubview(contentSection)
-        vSplit.addArrangedSubview(previewSection)
+        rightVSplit.addArrangedSubview(buildContentSection())
+        rightVSplit.addArrangedSubview(buildPreviewSection())
 
+        // Fixed metadata area at bottom
         let metaSep = makeSep()
         metaSep.translatesAutoresizingMaskIntoConstraints = false
         pane.addSubview(metaSep)
 
-        let metaSection = buildMetaSection()
-        metaSection.translatesAutoresizingMaskIntoConstraints = false
-        pane.addSubview(metaSection)
+        let meta = buildMetaSection()
+        meta.translatesAutoresizingMaskIntoConstraints = false
+        pane.addSubview(meta)
 
         NSLayoutConstraint.activate([
-            vSplit.topAnchor.constraint(equalTo: pane.topAnchor),
-            vSplit.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
-            vSplit.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
-            vSplit.bottomAnchor.constraint(equalTo: metaSep.topAnchor),
+            rightVSplit.topAnchor.constraint(equalTo: pane.topAnchor),
+            rightVSplit.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
+            rightVSplit.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
+            rightVSplit.bottomAnchor.constraint(equalTo: metaSep.topAnchor),
 
             metaSep.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
             metaSep.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
-            metaSep.bottomAnchor.constraint(equalTo: metaSection.topAnchor),
+            metaSep.bottomAnchor.constraint(equalTo: meta.topAnchor),
             metaSep.heightAnchor.constraint(equalToConstant: 1),
 
-            metaSection.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
-            metaSection.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
-            metaSection.bottomAnchor.constraint(equalTo: pane.bottomAnchor),
-            metaSection.heightAnchor.constraint(equalToConstant: 110),
+            meta.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
+            meta.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
+            meta.bottomAnchor.constraint(equalTo: pane.bottomAnchor),
+            meta.heightAnchor.constraint(equalToConstant: 110),
         ])
 
-        DispatchQueue.main.async {
-            let h = pane.frame.height > 0 ? pane.frame.height - 110 : 400.0
-            vSplit.setPosition(h * 0.68, ofDividerAt: 0)
+        // Set divider after layout: 68% of available height
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, let win = self.window else { return }
+            let available = win.frame.height - 52 - 110 - 1  // minus toolbar, meta, sep
+            self.rightVSplit.setPosition(available * 0.68, ofDividerAt: 0)
         }
 
         return pane
@@ -323,13 +364,10 @@ class PreferencesWindowController: NSWindowController,
         view.translatesAutoresizingMaskIntoConstraints = false
 
         contentTypePopup = NSPopUpButton()
-        contentTypePopup.addItems(withTitles: [
-            "Content: Plain Text",
-            "Content: AppleScript",
-            "Content: JavaScript",
-        ])
+        contentTypePopup.addItems(withTitles: ["Content: Plain Text",
+                                                "Content: AppleScript",
+                                                "Content: JavaScript"])
         contentTypePopup.translatesAutoresizingMaskIntoConstraints = false
-        contentTypePopup.bezelStyle = .roundedDisclosure
         contentTypePopup.target = self
         contentTypePopup.action = #selector(contentTypeChanged(_:))
         view.addSubview(contentTypePopup)
@@ -351,8 +389,8 @@ class PreferencesWindowController: NSWindowController,
         contentTextView.isAutomaticTextReplacementEnabled = false
         contentTextView.isAutomaticSpellingCorrectionEnabled = false
         scroll.documentView = contentTextView
-
         view.addSubview(scroll)
+
         view.heightAnchor.constraint(greaterThanOrEqualToConstant: 80).isActive = true
 
         NSLayoutConstraint.activate([
@@ -384,7 +422,7 @@ class PreferencesWindowController: NSWindowController,
         previewTextField.font = .systemFont(ofSize: 13)
         previewTextField.lineBreakMode = .byWordWrapping
         previewTextField.cell?.wraps = true
-        previewTextField.maximumNumberOfLines = 5
+        previewTextField.maximumNumberOfLines = 6
         previewTextField.textColor = .secondaryLabelColor
         view.addSubview(previewTextField)
 
@@ -406,7 +444,6 @@ class PreferencesWindowController: NSWindowController,
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
 
-        // Row 1: Label:  [______________]
         let labelTitle = NSTextField(labelWithString: "Label:")
         labelTitle.font = .systemFont(ofSize: 12)
         labelTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -420,7 +457,6 @@ class PreferencesWindowController: NSWindowController,
         labelField.action = #selector(labelCommitted(_:))
         view.addSubview(labelField)
 
-        // Row 2: Abbreviation mode dropdown
         abbreviationModePopup = NSPopUpButton()
         abbreviationModePopup.addItems(withTitles: [
             "Abbreviation: Case Insensitive",
@@ -432,7 +468,6 @@ class PreferencesWindowController: NSWindowController,
         abbreviationModePopup.action = #selector(abbreviationModeChanged(_:))
         view.addSubview(abbreviationModePopup)
 
-        // Row 3: Abbreviation text field
         abbreviationField = NSTextField()
         abbreviationField.placeholderString = "abbreviation"
         abbreviationField.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
@@ -470,6 +505,21 @@ class PreferencesWindowController: NSWindowController,
         return v
     }
 
+    // MARK: - NSSplitViewDelegate (minimum sizes so divider is draggable)
+
+    func splitView(_ sv: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt idx: Int) -> CGFloat {
+        if sv === rightVSplit { return max(proposed, 80) }   // content min 80 pt
+        return max(proposed, 180)                             // left pane min 180 pt
+    }
+
+    func splitView(_ sv: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt idx: Int) -> CGFloat {
+        if sv === rightVSplit {
+            let available = sv.frame.height
+            return min(proposed, available - 60)              // preview min 60 pt
+        }
+        return min(proposed, 500)
+    }
+
     // MARK: - NSOutlineViewDataSource
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -498,18 +548,29 @@ class PreferencesWindowController: NSWindowController,
 
     private func makeGroupCell(_ name: String) -> NSView {
         let cell = NSTableCellView()
+        let groupEnabled = !SnippetStore.shared.disabledGroups.contains(name)
 
         let img = NSImageView()
         img.image = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: "Group")
-        img.contentTintColor = .systemBlue
+        img.contentTintColor = groupEnabled ? .systemBlue : .secondaryLabelColor
         img.translatesAutoresizingMaskIntoConstraints = false
         img.widthAnchor.constraint(equalToConstant: 16).isActive = true
         img.heightAnchor.constraint(equalToConstant: 14).isActive = true
 
         let label = NSTextField(labelWithString: name)
         label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.textColor = groupEnabled ? .labelColor : .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
+
+        // Enable/disable checkbox on the right
+        let checkbox = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleGroup(_:)))
+        checkbox.state = groupEnabled ? .on : .off
+        checkbox.toolTip = groupEnabled ? "Disable group" : "Enable group"
+        checkbox.translatesAutoresizingMaskIntoConstraints = false
+        checkbox.tag = groups.firstIndex(of: name) ?? 0  // store index; use name via tag lookup
+        // Store group name in identifier for retrieval in action
+        checkbox.identifier = NSUserInterfaceItemIdentifier(name)
 
         let row = NSStackView(views: [img, label])
         row.orientation = .horizontal
@@ -518,17 +579,25 @@ class PreferencesWindowController: NSWindowController,
         row.translatesAutoresizingMaskIntoConstraints = false
 
         cell.addSubview(row)
+        cell.addSubview(checkbox)
+        cell.textField = label
+
         NSLayoutConstraint.activate([
+            checkbox.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+            checkbox.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+
             row.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-            row.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: checkbox.leadingAnchor, constant: -4),
             row.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
-        cell.textField = label
         return cell
     }
 
     private func makeSnippetCell(_ snippet: Snippet) -> NSView {
-        return SnippetRowView(snippet: snippet)
+        return SnippetRowView(snippet: snippet, store: SnippetStore.shared,
+                              toggleAction: { [weak self] s in
+            self?.toggleSnippet(s)
+        })
     }
 
     func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
@@ -538,6 +607,10 @@ class PreferencesWindowController: NSWindowController,
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
         return item is Snippet
     }
+
+    // Save collapsed state when items expand/collapse
+    func outlineViewItemDidCollapse(_ notification: Notification) { saveExpansionState() }
+    func outlineViewItemDidExpand(_ notification: Notification)   { saveExpansionState() }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         let row = outlineView.selectedRow
@@ -556,21 +629,21 @@ class PreferencesWindowController: NSWindowController,
 
     private func updateRightPanel() {
         let enabled = selectedSnippet != nil
-        contentTextView.isEditable = enabled
-        labelField.isEnabled = enabled
+        contentTextView.isEditable  = enabled
+        labelField.isEnabled        = enabled
         abbreviationField.isEnabled = enabled
-        contentTypePopup.isEnabled = enabled
+        contentTypePopup.isEnabled  = enabled
         abbreviationModePopup.isEnabled = enabled
 
         guard let s = selectedSnippet else {
-            contentTextView.string = ""
+            contentTextView.string      = ""
             previewTextField.stringValue = ""
-            labelField.stringValue = ""
+            labelField.stringValue       = ""
             abbreviationField.stringValue = ""
             return
         }
-        contentTextView.string = s.content
-        labelField.stringValue = s.label
+        contentTextView.string        = s.content
+        labelField.stringValue        = s.label
         abbreviationField.stringValue = s.abbreviation
         contentTypePopup.selectItem(at: s.snippetType == 2 ? 1 : s.snippetType == 3 ? 2 : 0)
         abbreviationModePopup.selectItem(at: s.caseInsensitive ? 0 : 1)
@@ -590,13 +663,14 @@ class PreferencesWindowController: NSWindowController,
 
     // MARK: - Edit handlers
 
-    // NSTextViewDelegate — fires on every keystroke in the content text view
     func textDidChange(_ notification: Notification) {
         guard let s = selectedSnippet else { return }
-        commitContent(s, newContent: contentTextView.string)
+        let updated = mutate(s, content: contentTextView.string)
+        selectedSnippet = updated
+        SnippetStore.shared.add(updated)
+        updatePreview()
     }
 
-    // NSControlTextEditingDelegate — fires as user types in label/abbreviation fields
     func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSTextField, let s = selectedSnippet else { return }
         if field === labelField {
@@ -630,8 +704,7 @@ class PreferencesWindowController: NSWindowController,
 
     @objc private func contentTypeChanged(_ sender: Any) {
         guard let s = selectedSnippet else { return }
-        let typeMap = [0, 2, 3]
-        let updated = mutate(s, snippetType: typeMap[contentTypePopup.indexOfSelectedItem])
+        let updated = mutate(s, snippetType: [0, 2, 3][contentTypePopup.indexOfSelectedItem])
         selectedSnippet = updated
         SnippetStore.shared.add(updated)
         updatePreview()
@@ -644,25 +717,42 @@ class PreferencesWindowController: NSWindowController,
         SnippetStore.shared.add(updated)
     }
 
-    private func commitContent(_ s: Snippet, newContent: String) {
-        let updated = mutate(s, content: newContent)
-        selectedSnippet = updated
-        SnippetStore.shared.add(updated)
-        updatePreview()
+    // MARK: - Enable / Disable
+
+    @objc private func toggleGroup(_ sender: NSButton) {
+        let groupName = sender.identifier?.rawValue ?? ""
+        guard !groupName.isEmpty else { return }
+        let enabling = sender.state == .on
+        SnippetStore.shared.setGroup(groupName, enabled: enabling)
+        // Reload group row and all its children
+        let idx = outlineView.row(forItem: groupName)
+        if idx >= 0 {
+            outlineView.reloadData(forRowIndexes: IndexSet(integer: idx),
+                                   columnIndexes: IndexSet(integer: 0))
+        }
+        outlineView.reloadData()   // refresh snippet rows in this group too
     }
 
-    // MARK: - Snippet mutation helpers
+    private func toggleSnippet(_ snippet: Snippet) {
+        let updated = mutate(snippet, isEnabled: !snippet.isEnabled)
+        if selectedSnippet?.id == snippet.id { selectedSnippet = updated }
+        SnippetStore.shared.add(updated)
+        reloadRow(for: updated)
+    }
+
+    // MARK: - Snippet mutation
 
     private func mutate(_ s: Snippet, label: String? = nil, abbreviation: String? = nil,
                         content: String? = nil, snippetType: Int? = nil,
-                        caseInsensitive: Bool? = nil) -> Snippet {
+                        caseInsensitive: Bool? = nil, isEnabled: Bool? = nil) -> Snippet {
         Snippet(id: s.id,
-                abbreviation: abbreviation ?? s.abbreviation,
-                content:      content      ?? s.content,
-                label:        label        ?? s.label,
+                abbreviation:    abbreviation    ?? s.abbreviation,
+                content:         content         ?? s.content,
+                label:           label           ?? s.label,
                 caseInsensitive: caseInsensitive ?? s.caseInsensitive,
-                snippetType:  snippetType  ?? s.snippetType,
-                groupName:    s.groupName)
+                snippetType:     snippetType     ?? s.snippetType,
+                groupName:       s.groupName,
+                isEnabled:       isEnabled       ?? s.isEnabled)
     }
 
     private func reloadRow(for snippet: Snippet) {
@@ -678,28 +768,23 @@ class PreferencesWindowController: NSWindowController,
     // MARK: - Toolbar actions
 
     @objc private func addSnippet() {
-        // Determine target group
         let row = outlineView.selectedRow
         let groupName: String
         if row >= 0, let item = outlineView.item(atRow: row) {
             if let g = item as? String { groupName = g }
             else if let s = item as? Snippet { groupName = s.groupName }
             else { groupName = groups.first ?? "Snippets" }
-        } else {
-            groupName = groups.first ?? "Snippets"
-        }
+        } else { groupName = groups.first ?? "Snippets" }
 
-        let newSnippet = Snippet(id: UUID().uuidString, abbreviation: "",
-                                  content: "", label: "New Snippet",
-                                  caseInsensitive: true, snippetType: 0,
-                                  groupName: groupName)
-        SnippetStore.shared.add(newSnippet)
+        let new = Snippet(id: UUID().uuidString, abbreviation: "", content: "",
+                          label: "New Snippet", caseInsensitive: true,
+                          snippetType: 0, groupName: groupName, isEnabled: true)
+        SnippetStore.shared.add(new)
         rebuildData()
         outlineView.reloadData()
-        expandAllGroups()
-        // Select new snippet
+        restoreExpansionState()
         for r in 0..<outlineView.numberOfRows {
-            if let s = outlineView.item(atRow: r) as? Snippet, s.id == newSnippet.id {
+            if let s = outlineView.item(atRow: r) as? Snippet, s.id == new.id {
                 outlineView.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
                 outlineView.scrollRowToVisible(r)
                 break
@@ -719,9 +804,9 @@ class PreferencesWindowController: NSWindowController,
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
-        let placeholder = Snippet(id: UUID().uuidString, abbreviation: "",
-                                   content: "", label: "New Snippet",
-                                   caseInsensitive: true, snippetType: 0, groupName: name)
+        let placeholder = Snippet(id: UUID().uuidString, abbreviation: "", content: "",
+                                   label: "New Snippet", caseInsensitive: true,
+                                   snippetType: 0, groupName: name, isEnabled: true)
         SnippetStore.shared.add(placeholder)
         rebuildData()
         outlineView.reloadData()
@@ -730,9 +815,7 @@ class PreferencesWindowController: NSWindowController,
 
     @objc private func deleteSelected() {
         let row = outlineView.selectedRow
-        guard row >= 0 else { return }
-        let item = outlineView.item(atRow: row)
-
+        guard row >= 0, let item = outlineView.item(atRow: row) else { return }
         if let snippet = item as? Snippet {
             SnippetStore.shared.remove(id: snippet.id)
             if selectedSnippet?.id == snippet.id { selectSnippet(nil) }
@@ -742,14 +825,24 @@ class PreferencesWindowController: NSWindowController,
         }
         rebuildData()
         outlineView.reloadData()
-        expandAllGroups()
+        restoreExpansionState()
+    }
+
+    @objc private func expandAll() {
+        for g in groups { outlineView.expandItem(g) }
+        saveExpansionState()
+    }
+
+    @objc private func collapseAll() {
+        for g in groups { outlineView.collapseItem(g) }
+        saveExpansionState()
     }
 
     @objc private func filterChanged(_ sender: Any) {
         filterText = filterField.stringValue
         rebuildData()
         outlineView.reloadData()
-        expandAllGroups()
+        restoreExpansionState()
     }
 
     @objc private func importAction() {
@@ -763,7 +856,7 @@ class PreferencesWindowController: NSWindowController,
             SnippetStore.shared.load(imported)
             rebuildData()
             outlineView.reloadData()
-            expandAllGroups()
+            restoreExpansionState()
         } catch {
             let alert = NSAlert()
             alert.messageText = "Import failed"
@@ -773,65 +866,88 @@ class PreferencesWindowController: NSWindowController,
     }
 }
 
-// MARK: - Snippet row cell (label + abbreviation badge)
+// MARK: - Snippet row view (label + badge + enable toggle)
 
 class SnippetRowView: NSView {
     private let snippet: Snippet
+    private let store: SnippetStore
+    private let toggleAction: (Snippet) -> Void
+    private var checkbox: NSButton!
 
-    init(snippet: Snippet) {
-        self.snippet = snippet
+    init(snippet: Snippet, store: SnippetStore, toggleAction: @escaping (Snippet) -> Void) {
+        self.snippet      = snippet
+        self.store        = store
+        self.toggleAction = toggleAction
         super.init(frame: .zero)
         setup()
     }
     required init?(coder: NSCoder) { fatalError() }
 
     private func setup() {
+        let effectivelyEnabled = store.isEffectivelyEnabled(snippet)
         let displayLabel = snippet.label.isEmpty ? snippet.abbreviation : snippet.label
-        let labelField = NSTextField(labelWithString: displayLabel)
-        labelField.font = .systemFont(ofSize: 13)
-        labelField.lineBreakMode = .byTruncatingTail
-        labelField.translatesAutoresizingMaskIntoConstraints = false
 
-        let badge = AbbreviationBadge(text: snippet.abbreviation)
+        let label = NSTextField(labelWithString: displayLabel)
+        label.font = .systemFont(ofSize: 13)
+        label.lineBreakMode = .byTruncatingTail
+        label.textColor = effectivelyEnabled ? .labelColor : .secondaryLabelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let badge = AbbreviationBadge(text: snippet.abbreviation,
+                                       dimmed: !effectivelyEnabled)
         badge.translatesAutoresizingMaskIntoConstraints = false
         badge.setContentCompressionResistancePriority(.required, for: .horizontal)
         badge.setContentHuggingPriority(.required, for: .horizontal)
 
-        addSubview(labelField)
+        checkbox = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleTapped))
+        checkbox.state = snippet.isEnabled ? .on : .off
+        checkbox.toolTip = snippet.isEnabled ? "Disable snippet" : "Enable snippet"
+        checkbox.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(label)
         addSubview(badge)
+        addSubview(checkbox)
 
         NSLayoutConstraint.activate([
-            badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            checkbox.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            checkbox.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            badge.trailingAnchor.constraint(equalTo: checkbox.leadingAnchor, constant: -4),
             badge.centerYAnchor.constraint(equalTo: centerYAnchor),
             badge.widthAnchor.constraint(equalToConstant: badge.preferredWidth),
             badge.heightAnchor.constraint(equalToConstant: 16),
 
-            labelField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            labelField.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -4),
-            labelField.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -4),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+    }
+
+    @objc private func toggleTapped() {
+        toggleAction(snippet)
     }
 }
 
-// MARK: - Abbreviation badge (rounded grey pill)
+// MARK: - Abbreviation badge
 
 class AbbreviationBadge: NSView {
     private let text: String
+    private let dimmed: Bool
 
     var preferredWidth: CGFloat {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
         ]
-        let w = (truncated as NSString).size(withAttributes: attrs).width
-        return max(24, w + 10)
+        return max(24, (truncated as NSString).size(withAttributes: attrs).width + 10)
     }
 
     private var truncated: String {
         text.count > 10 ? String(text.prefix(9)) + "…" : text
     }
 
-    init(text: String) {
-        self.text = text
+    init(text: String, dimmed: Bool = false) {
+        self.text   = text
+        self.dimmed = dimmed
         super.init(frame: .zero)
         wantsLayer = false
     }
@@ -842,29 +958,19 @@ class AbbreviationBadge: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        // Adapt to selection highlight (white text on blue vs dark text on white)
-        let isSelected = (enclosingMenuItem?.isHighlighted ?? false)
-            || (superview?.superview is NSTableRowView
-                && (superview?.superview as? NSTableRowView)?.isSelected == true)
-
-        let bgColor: NSColor = isSelected
-            ? NSColor.white.withAlphaComponent(0.3)
-            : NSColor(white: 0.45, alpha: 0.75)
-
-        let path = NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8)
+        let alpha: CGFloat = dimmed ? 0.35 : 0.75
+        let bgColor = NSColor(white: 0.45, alpha: alpha)
         bgColor.setFill()
-        path.fill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
 
-        let textColor: NSColor = .white
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .regular),
-            .foregroundColor: textColor,
+            .foregroundColor: NSColor.white.withAlphaComponent(dimmed ? 0.5 : 1.0),
         ]
         let str = NSAttributedString(string: truncated, attributes: attrs)
-        let sz = str.size()
-        let pt = NSPoint(x: (bounds.width - sz.width) / 2,
-                         y: (bounds.height - sz.height) / 2)
-        str.draw(at: pt)
+        let sz  = str.size()
+        str.draw(at: NSPoint(x: (bounds.width - sz.width) / 2,
+                              y: (bounds.height - sz.height) / 2))
     }
 }
 
@@ -922,9 +1028,7 @@ class SettingsWindowController: NSWindowController {
     }
 
     private var openAtLoginEnabled: Bool {
-        if #available(macOS 13.0, *) {
-            return SMAppService.mainApp.status == .enabled
-        }
+        if #available(macOS 13.0, *) { return SMAppService.mainApp.status == .enabled }
         return UserDefaults.standard.bool(forKey: "openAtLogin")
     }
 
@@ -946,7 +1050,11 @@ class SettingsWindowController: NSWindowController {
         let agentsDir = URL(fileURLWithPath: ("~/Library/LaunchAgents" as NSString).expandingTildeInPath)
         let plistURL  = agentsDir.appendingPathComponent("com.telite.textexpanderlite.plist")
         let fm = FileManager.default
-        if !enable { try? fm.removeItem(at: plistURL); UserDefaults.standard.set(false, forKey: "openAtLogin"); return }
+        if !enable {
+            try? fm.removeItem(at: plistURL)
+            UserDefaults.standard.set(false, forKey: "openAtLogin")
+            return
+        }
         guard let exec = Bundle.main.executableURL else { return }
         let plist: [String: Any] = ["Label": "com.telite.textexpanderlite",
                                     "ProgramArguments": [exec.path],

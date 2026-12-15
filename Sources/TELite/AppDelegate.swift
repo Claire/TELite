@@ -8,6 +8,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindowController: SettingsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setupMainMenu()
+        setupAppIcon()
         setupStatusBarItem()
         autoImportIfNeeded()
 
@@ -16,22 +18,85 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: - Status Bar
+    // Re-open from Dock: show Snippets window
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { showPreferences() }
+        return true
+    }
+
+    // Keep running when all windows are closed (it's a utility)
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        return false
+    }
+
+    // MARK: - App Icon
+
+    private func setupAppIcon() {
+        NSApp.applicationIconImage = AppDelegate.makeAppIcon(size: 1024)
+    }
+
+    static func makeAppIcon(size: CGFloat) -> NSImage {
+        NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            let blue = NSColor(red: 0.22, green: 0.60, blue: 0.90, alpha: 1)
+            blue.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: rect.width * 0.205, yRadius: rect.width * 0.205).fill()
+
+            let grad = NSGradient(colors: [
+                NSColor.white.withAlphaComponent(0.18),
+                NSColor.white.withAlphaComponent(0.0)
+            ])
+            let highlight = NSRect(x: 0, y: rect.height * 0.45,
+                                   width: rect.width, height: rect.height * 0.55)
+            grad?.draw(in: NSBezierPath(roundedRect: highlight,
+                                         xRadius: rect.width * 0.205, yRadius: rect.width * 0.205),
+                       angle: 90)
+
+            let pstyle = NSMutableParagraphStyle()
+            pstyle.alignment = .center
+            let font = NSFont.systemFont(ofSize: rect.width * 0.42, weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor.white,
+                .paragraphStyle: pstyle,
+            ]
+            let str = NSAttributedString(string: "TE", attributes: attrs)
+            let sz  = str.size()
+            str.draw(at: NSPoint(x: (rect.width  - sz.width)  / 2,
+                                  y: (rect.height - sz.height) / 2 + rect.width * 0.01))
+            return true
+        }
+    }
+
+    // MARK: - Menu bar icon (status item)
 
     private func setupStatusBarItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         guard let button = statusItem?.button else { return }
-        button.title = "⌨"
+
+        // Template image: white "TE" on transparent — macOS tints for light/dark
+        let templateImg = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11, weight: .bold),
+                .foregroundColor: NSColor.black,
+            ]
+            let str = NSAttributedString(string: "TE", attributes: attrs)
+            let sz  = str.size()
+            str.draw(at: NSPoint(x: (rect.width - sz.width) / 2,
+                                  y: (rect.height - sz.height) / 2))
+            return true
+        }
+        templateImg.isTemplate = true
+        button.image = templateImg
         button.toolTip = "TELite — Text Expander"
-        // Assign a persistent menu; NSMenuDelegate rebuilds it before each display.
+
         let menu = NSMenu()
         menu.delegate = self
         statusItem?.menu = menu
-        updateButtonTitle()
+        updateButtonState()
     }
 
-    private func updateButtonTitle() {
-        statusItem?.button?.title = EventTap.shared.isEnabled ? "⌨" : "⌨̶"
+    private func updateButtonState() {
+        // No-op — icon is static; enabled state shown via menu items
     }
 
     // MARK: - NSMenuDelegate
@@ -73,11 +138,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
+    // MARK: - Main menu (shown in Dock mode)
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenu = NSMenu()
+        appMenu.addItem(NSMenuItem(title: "About TELite", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Snippets…", action: #selector(showPreferences), keyEquivalent: ",").target = self
+        appMenu.addItem(withTitle: "Settings…",  action: #selector(showSettings),    keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(title: "Quit TELite", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+
+        let appItem = NSMenuItem()
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+        NSApp.mainMenu = mainMenu
+    }
+
     // MARK: - Actions
 
     @objc private func toggleExpansion() {
         EventTap.shared.toggleEnabled(!EventTap.shared.isEnabled)
-        updateButtonTitle()
     }
 
     @objc func showPreferences() {
@@ -99,7 +182,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
         panel.message = "Select a .textexpandersettings or .textexpanderbackup bundle"
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
@@ -114,10 +196,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    let alert = NSAlert()
-                    alert.messageText = "Import failed"
-                    alert.informativeText = error.localizedDescription
-                    alert.runModal()
+                    let a = NSAlert(); a.messageText = "Import failed"
+                    a.informativeText = error.localizedDescription; a.runModal()
                 }
             }
         }
@@ -127,23 +207,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func autoImportIfNeeded() {
         guard SnippetStore.shared.snippets.isEmpty else { return }
-
-        let convertURL = URL(fileURLWithPath: ("~/code/myScripts/TextExpanderConvert" as NSString).expandingTildeInPath)
-        let libraryURL  = URL(fileURLWithPath: ("~/Library/Application Support/TextExpander" as NSString).expandingTildeInPath)
-
-        for base in [convertURL, libraryURL] {
+        for base in [
+            URL(fileURLWithPath: ("~/code/myScripts/TextExpanderConvert" as NSString).expandingTildeInPath),
+            URL(fileURLWithPath: ("~/Library/Application Support/TextExpander" as NSString).expandingTildeInPath),
+        ] {
             guard FileManager.default.fileExists(atPath: base.path) else { continue }
-            if let snippets = try? ImportController.importBundle(at: base), !snippets.isEmpty {
-                SnippetStore.shared.load(snippets); return
+            if let s = try? ImportController.importBundle(at: base), !s.isEmpty {
+                SnippetStore.shared.load(s); return
             }
             if let contents = try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil) {
                 let bundles = contents
                     .filter { $0.pathExtension == "textexpandersettings" || $0.pathExtension == "textexpanderbackup" }
                     .sorted { $0.lastPathComponent > $1.lastPathComponent }
                 if let first = bundles.first,
-                   let snippets = try? ImportController.importBundle(at: first),
-                   !snippets.isEmpty {
-                    SnippetStore.shared.load(snippets); return
+                   let s = try? ImportController.importBundle(at: first), !s.isEmpty {
+                    SnippetStore.shared.load(s); return
                 }
             }
         }

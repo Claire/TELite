@@ -1,25 +1,30 @@
 import Foundation
 
 struct Snippet: Identifiable {
-    let id: String           // uuidString
+    let id: String
     let abbreviation: String
-    let content: String      // plainText or script source
+    let content: String
     let label: String
     let caseInsensitive: Bool
     let snippetType: Int     // 0=plain, 2=applescript, 3=js/jxa
     let groupName: String
+    var isEnabled: Bool      // per-snippet toggle
 }
 
 class SnippetStore {
     static let shared = SnippetStore()
 
     private(set) var snippets: [Snippet] = []
+    private(set) var disabledGroups: Set<String> = []
 
-    // normalized-abbreviation -> Snippet
+    // normalized abbreviation -> Snippet (enabled ones only)
     private var index: [String: Snippet] = [:]
     private(set) var longestAbbreviationLength = 0
 
-    private init() {}
+    private init() {
+        let saved = UserDefaults.standard.stringArray(forKey: "TELite.disabledGroups") ?? []
+        disabledGroups = Set(saved)
+    }
 
     func load(_ newSnippets: [Snippet]) {
         snippets = newSnippets
@@ -41,10 +46,22 @@ class SnippetStore {
         rebuildIndex()
     }
 
+    func setGroup(_ name: String, enabled: Bool) {
+        if enabled { disabledGroups.remove(name) }
+        else        { disabledGroups.insert(name) }
+        UserDefaults.standard.set(Array(disabledGroups), forKey: "TELite.disabledGroups")
+        rebuildIndex()
+    }
+
+    func isEffectivelyEnabled(_ snippet: Snippet) -> Bool {
+        snippet.isEnabled && !disabledGroups.contains(snippet.groupName)
+    }
+
     private func rebuildIndex() {
         index = [:]
         longestAbbreviationLength = 0
         for s in snippets {
+            guard isEffectivelyEnabled(s), !s.abbreviation.isEmpty else { continue }
             let key = s.caseInsensitive ? s.abbreviation.lowercased() : s.abbreviation
             index[key] = s
             if s.abbreviation.count > longestAbbreviationLength {

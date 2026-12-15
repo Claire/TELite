@@ -14,10 +14,10 @@
     <string>TELite</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
-    <key>LSUIElement</key>
-    <true/>
     <key>NSAppleScriptEnabled</key>
     <true/>
     <key>NSPrincipalClass</key>
