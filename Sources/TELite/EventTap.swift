@@ -124,15 +124,23 @@ class EventTap {
             buffer = String(buffer.suffix(maxLen))
         }
 
-        // Test every suffix of the buffer against the snippet index
+        // Test every suffix of the buffer against the snippet index.
+        // Word-boundary check: if the character immediately before the matched
+        // abbreviation is a letter or digit, the abbreviation is embedded inside
+        // a word (e.g. the autocorrect "THe"→"the" matching "other") — skip it.
         for length in stride(from: buffer.count, through: 1, by: -1) {
             let candidate = String(buffer.suffix(length))
-            if let snippet = SnippetStore.shared.match(buffer: candidate) {
-                buffer = ""
-                injecting = true
-                triggerExpansion(snippet: snippet, abbrevLength: length)
-                return nil
+            guard let snippet = SnippetStore.shared.match(buffer: candidate) else { continue }
+            let prefixCount = buffer.count - length
+            if prefixCount > 0 {
+                let idx = buffer.index(buffer.startIndex, offsetBy: prefixCount - 1)
+                let preceding = buffer[idx]
+                if preceding.isLetter || preceding.isNumber { continue }
             }
+            buffer = ""
+            injecting = true
+            triggerExpansion(snippet: snippet, abbrevLength: length)
+            return nil
         }
 
         return Unmanaged.passRetained(event)
