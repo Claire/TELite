@@ -61,7 +61,7 @@ class MacroExpander {
             ("%Y", "yyyy"), ("%y", "yy"),
             ("%m", "MM"), ("%d", "dd"),
             ("%e", "d"),
-            ("%H", "HH"), ("%I", "hh"),
+            ("%H", "HH"), ("%I", "hh"), ("%l", "hh"),
             ("%M", "mm"), ("%S", "ss"),
             ("%p", "a"),
             ("%Z", "zzz"),
@@ -78,7 +78,7 @@ class MacroExpander {
     private static func expandBareStrftimeTokens(_ input: String) -> String {
         // Only process if there are strftime-looking tokens and NO already-processed values
         let strftimeTokens: [String] = ["%A", "%a", "%B", "%b", "%Y", "%y", "%m", "%d",
-                                         "%e", "%H", "%I", "%M", "%S", "%p", "%Z", "%1I"]
+                                         "%e", "%H", "%I", "%l", "%M", "%S", "%p", "%Z", "%1I"]
         guard strftimeTokens.contains(where: { input.contains($0) }) else { return input }
         // Skip if there are %% wrappers (already handled) or %key:/%clipboard/%snippet/%filltext
         guard !input.contains("%%") && !input.contains("%key:") &&
@@ -94,7 +94,7 @@ class MacroExpander {
             ("%B", "MMMM"), ("%b", "MMM"),
             ("%Y", "yyyy"), ("%y", "yy"),
             ("%m", "MM"), ("%d", "dd"), ("%e", "d"),
-            ("%H", "HH"), ("%I", "hh"),
+            ("%H", "HH"), ("%I", "hh"), ("%l", "hh"),
             ("%M", "mm"), ("%S", "ss"),
             ("%p", "a"), ("%Z", "zzz"),
         ]

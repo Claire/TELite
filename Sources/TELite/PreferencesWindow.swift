@@ -186,17 +186,6 @@ class PreferencesWindowController: NSWindowController,
         let expandAll   = toolItem("arrow.down.right.and.arrow.up.left", "Expand All",   #selector(expandAll))
         let collapseAll = toolItem("arrow.up.left.and.arrow.down.right", "Collapse All", #selector(collapseAll))
 
-        // Eye button toggles the preview pane
-        previewToggleButton = NSButton(image: NSImage(systemSymbolName: "eye", accessibilityDescription: "Toggle Preview") ?? NSImage(),
-                                       target: self, action: #selector(togglePreview))
-        previewToggleButton.bezelStyle = .texturedRounded
-        previewToggleButton.setButtonType(.toggle)
-        previewToggleButton.state = .on
-        previewToggleButton.translatesAutoresizingMaskIntoConstraints = false
-        previewToggleButton.toolTip = "Show/Hide Preview"
-        previewToggleButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        previewToggleButton.heightAnchor.constraint(equalToConstant: 26).isActive = true
-
         filterField = NSSearchField()
         filterField.placeholderString = "Filter"
         filterField.translatesAutoresizingMaskIntoConstraints = false
@@ -217,14 +206,9 @@ class PreferencesWindowController: NSWindowController,
         bar.addSubview(leftStack)
         bar.addSubview(filterField)
 
-        bar.addSubview(previewToggleButton)
-
         NSLayoutConstraint.activate([
             leftStack.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 12),
             leftStack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-
-            previewToggleButton.trailingAnchor.constraint(equalTo: filterField.leadingAnchor, constant: -8),
-            previewToggleButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
 
             filterField.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -12),
             filterField.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
@@ -504,6 +488,19 @@ class PreferencesWindowController: NSWindowController,
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
 
+        // Eye toggle — matches TextExpander's placement in the bottom metadata bar
+        previewToggleButton = NSButton(
+            image: NSImage(systemSymbolName: "eye", accessibilityDescription: "Toggle Preview") ?? NSImage(),
+            target: self, action: #selector(togglePreview))
+        previewToggleButton.bezelStyle = .roundRect
+        previewToggleButton.setButtonType(.toggle)
+        previewToggleButton.state = .on
+        previewToggleButton.toolTip = "Show/Hide Preview"
+        previewToggleButton.translatesAutoresizingMaskIntoConstraints = false
+        previewToggleButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        previewToggleButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        view.addSubview(previewToggleButton)
+
         let labelTitle = NSTextField(labelWithString: "Label:")
         labelTitle.font = .systemFont(ofSize: 12)
         labelTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -538,15 +535,19 @@ class PreferencesWindowController: NSWindowController,
         view.addSubview(abbreviationField)
 
         NSLayoutConstraint.activate([
-            labelTitle.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-            labelTitle.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            // Eye toggle on the far left of the label row
+            previewToggleButton.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            previewToggleButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+
+            labelTitle.centerYAnchor.constraint(equalTo: previewToggleButton.centerYAnchor),
+            labelTitle.leadingAnchor.constraint(equalTo: previewToggleButton.trailingAnchor, constant: 6),
             labelTitle.widthAnchor.constraint(equalToConstant: 42),
 
             labelField.centerYAnchor.constraint(equalTo: labelTitle.centerYAnchor),
             labelField.leadingAnchor.constraint(equalTo: labelTitle.trailingAnchor, constant: 6),
             labelField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
 
-            abbreviationModePopup.topAnchor.constraint(equalTo: labelTitle.bottomAnchor, constant: 8),
+            abbreviationModePopup.topAnchor.constraint(equalTo: previewToggleButton.bottomAnchor, constant: 8),
             abbreviationModePopup.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             abbreviationModePopup.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
 
