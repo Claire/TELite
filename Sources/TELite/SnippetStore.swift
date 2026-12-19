@@ -6,9 +6,14 @@ struct Snippet: Identifiable {
     let content: String
     let label: String
     let caseInsensitive: Bool
-    let snippetType: Int     // 0=plain, 2=applescript, 3=js/jxa
+    let snippetType: Int        // 0=plain, 2=applescript, 3=js/jxa
     let groupName: String
-    var isEnabled: Bool      // per-snippet toggle
+    var isEnabled: Bool         // per-snippet toggle
+    // Group-level "Expand when" setting from TextExpander:
+    //   0 = whitespace precedes abbreviation (default)
+    //   1 = immediately (no preceding-char requirement)
+    //   2 = any non-alphabetic character precedes
+    let expandAfterMode: Int
 }
 
 class SnippetStore {

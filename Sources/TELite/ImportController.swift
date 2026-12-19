@@ -23,6 +23,7 @@ class ImportController {
             return []
         }
         let groupName = plist["name"] as? String ?? ""
+        let expandAfterMode = plist["expandAfterMode"] as? Int ?? 0
         guard let snippetPlists = plist["snippetPlists"] as? [[String: Any]] else {
             return []
         }
@@ -47,7 +48,8 @@ class ImportController {
                 caseInsensitive: caseInsensitive,
                 snippetType: snippetType,
                 groupName: groupName,
-                isEnabled: true
+                isEnabled: true,
+                expandAfterMode: expandAfterMode
             )
             result.append(snippet)
         }

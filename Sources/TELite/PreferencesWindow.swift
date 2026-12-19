@@ -752,7 +752,8 @@ class PreferencesWindowController: NSWindowController,
                 caseInsensitive: caseInsensitive ?? s.caseInsensitive,
                 snippetType:     snippetType     ?? s.snippetType,
                 groupName:       s.groupName,
-                isEnabled:       isEnabled       ?? s.isEnabled)
+                isEnabled:       isEnabled       ?? s.isEnabled,
+                expandAfterMode: s.expandAfterMode)
     }
 
     private func reloadRow(for snippet: Snippet) {
@@ -778,7 +779,8 @@ class PreferencesWindowController: NSWindowController,
 
         let new = Snippet(id: UUID().uuidString, abbreviation: "", content: "",
                           label: "New Snippet", caseInsensitive: true,
-                          snippetType: 0, groupName: groupName, isEnabled: true)
+                          snippetType: 0, groupName: groupName, isEnabled: true,
+                          expandAfterMode: 0)
         SnippetStore.shared.add(new)
         rebuildData()
         outlineView.reloadData()
@@ -806,7 +808,8 @@ class PreferencesWindowController: NSWindowController,
         guard !name.isEmpty else { return }
         let placeholder = Snippet(id: UUID().uuidString, abbreviation: "", content: "",
                                    label: "New Snippet", caseInsensitive: true,
-                                   snippetType: 0, groupName: name, isEnabled: true)
+                                   snippetType: 0, groupName: name, isEnabled: true,
+                                   expandAfterMode: 0)
         SnippetStore.shared.add(placeholder)
         rebuildData()
         outlineView.reloadData()

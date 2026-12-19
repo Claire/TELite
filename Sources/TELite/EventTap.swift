@@ -125,17 +125,23 @@ class EventTap {
         }
 
         // Test every suffix of the buffer against the snippet index.
-        // Word-boundary check: if the character immediately before the matched
-        // abbreviation is a letter or digit, the abbreviation is embedded inside
-        // a word (e.g. the autocorrect "THe"→"the" matching "other") — skip it.
+        // Apply the group's "Expand when" boundary rule (expandAfterMode) per snippet:
+        //   0 = whitespace precedes: preceding char must be non-letter and non-digit
+        //   1 = immediately: no preceding-char requirement
+        //   2 = non-alphabetic precedes: preceding char must be non-letter
         for length in stride(from: buffer.count, through: 1, by: -1) {
             let candidate = String(buffer.suffix(length))
             guard let snippet = SnippetStore.shared.match(buffer: candidate) else { continue }
             let prefixCount = buffer.count - length
-            if prefixCount > 0 {
+            if prefixCount > 0, snippet.expandAfterMode != 1 {
                 let idx = buffer.index(buffer.startIndex, offsetBy: prefixCount - 1)
                 let preceding = buffer[idx]
-                if preceding.isLetter || preceding.isNumber { continue }
+                switch snippet.expandAfterMode {
+                case 2:  // non-alphabetic precedes
+                    if preceding.isLetter { continue }
+                default: // 0 = whitespace/non-word precedes
+                    if preceding.isLetter || preceding.isNumber { continue }
+                }
             }
             buffer = ""
             injecting = true
