@@ -20,7 +20,10 @@ class PreferencesWindowController: NSWindowController,
     private var contentTextView: NSTextView!
 
     // Right panel preview
-    private var previewTextField: NSTextField!
+    private var previewPane: NSView!
+    private var previewTextView: NSTextView!
+    private var previewToggleButton: NSButton!
+    private var previewVisible = true
 
     // Right panel metadata
     private var labelField: NSTextField!
@@ -183,6 +186,17 @@ class PreferencesWindowController: NSWindowController,
         let expandAll   = toolItem("arrow.down.right.and.arrow.up.left", "Expand All",   #selector(expandAll))
         let collapseAll = toolItem("arrow.up.left.and.arrow.down.right", "Collapse All", #selector(collapseAll))
 
+        // Eye button toggles the preview pane
+        previewToggleButton = NSButton(image: NSImage(systemSymbolName: "eye", accessibilityDescription: "Toggle Preview") ?? NSImage(),
+                                       target: self, action: #selector(togglePreview))
+        previewToggleButton.bezelStyle = .texturedRounded
+        previewToggleButton.setButtonType(.toggle)
+        previewToggleButton.state = .on
+        previewToggleButton.translatesAutoresizingMaskIntoConstraints = false
+        previewToggleButton.toolTip = "Show/Hide Preview"
+        previewToggleButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        previewToggleButton.heightAnchor.constraint(equalToConstant: 26).isActive = true
+
         filterField = NSSearchField()
         filterField.placeholderString = "Filter"
         filterField.translatesAutoresizingMaskIntoConstraints = false
@@ -203,9 +217,14 @@ class PreferencesWindowController: NSWindowController,
         bar.addSubview(leftStack)
         bar.addSubview(filterField)
 
+        bar.addSubview(previewToggleButton)
+
         NSLayoutConstraint.activate([
             leftStack.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 12),
             leftStack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+
+            previewToggleButton.trailingAnchor.constraint(equalTo: filterField.leadingAnchor, constant: -8),
+            previewToggleButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
 
             filterField.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -12),
             filterField.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
@@ -381,6 +400,8 @@ class PreferencesWindowController: NSWindowController,
         contentTextView = NSTextView()
         contentTextView.isRichText = false
         contentTextView.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        contentTextView.textColor = .labelColor
+        contentTextView.backgroundColor = .textBackgroundColor
         contentTextView.isEditable = true
         contentTextView.delegate = self
         contentTextView.textContainerInset = NSSize(width: 6, height: 6)
@@ -388,6 +409,14 @@ class PreferencesWindowController: NSWindowController,
         contentTextView.isAutomaticDashSubstitutionEnabled = false
         contentTextView.isAutomaticTextReplacementEnabled = false
         contentTextView.isAutomaticSpellingCorrectionEnabled = false
+        // Required for NSTextView to expand vertically inside NSScrollView
+        contentTextView.isVerticallyResizable = true
+        contentTextView.isHorizontallyResizable = false
+        contentTextView.autoresizingMask = [.width]
+        contentTextView.textContainer?.widthTracksTextView = true
+        contentTextView.minSize = NSSize(width: 0, height: 0)
+        contentTextView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
+                                          height: CGFloat.greatestFiniteMagnitude)
         scroll.documentView = contentTextView
         view.addSubview(scroll)
 
@@ -409,33 +438,64 @@ class PreferencesWindowController: NSWindowController,
     private func buildPreviewSection() -> NSView {
         let view = NSView()
         view.translatesAutoresizingMaskIntoConstraints = false
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.5).cgColor
 
-        let titleLabel = NSTextField(labelWithString: "Preview")
-        titleLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        let sep = NSView()
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        sep.wantsLayer = true
+        sep.layer?.backgroundColor = NSColor.separatorColor.cgColor
+        view.addSubview(sep)
+
+        let titleLabel = NSTextField(labelWithString: "PREVIEW")
+        titleLabel.font = .systemFont(ofSize: 10, weight: .semibold)
         titleLabel.textColor = .secondaryLabelColor
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(titleLabel)
 
-        previewTextField = NSTextField(labelWithString: "")
-        previewTextField.translatesAutoresizingMaskIntoConstraints = false
-        previewTextField.isSelectable = true
-        previewTextField.font = .systemFont(ofSize: 13)
-        previewTextField.lineBreakMode = .byWordWrapping
-        previewTextField.cell?.wraps = true
-        previewTextField.maximumNumberOfLines = 6
-        previewTextField.textColor = .secondaryLabelColor
-        view.addSubview(previewTextField)
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.backgroundColor = .clear
+
+        previewTextView = NSTextView()
+        previewTextView.isEditable = false
+        previewTextView.isSelectable = true
+        previewTextView.font = .systemFont(ofSize: 13)
+        previewTextView.textColor = .secondaryLabelColor
+        previewTextView.backgroundColor = .clear
+        previewTextView.textContainerInset = NSSize(width: 6, height: 4)
+        previewTextView.isVerticallyResizable = true
+        previewTextView.isHorizontallyResizable = false
+        previewTextView.autoresizingMask = [.width]
+        previewTextView.textContainer?.widthTracksTextView = true
+        previewTextView.minSize = NSSize(width: 0, height: 0)
+        previewTextView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
+                                          height: CGFloat.greatestFiniteMagnitude)
+        previewTextView.isRichText = false
+        scroll.documentView = previewTextView
+        view.addSubview(scroll)
 
         view.heightAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
 
         NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            sep.topAnchor.constraint(equalTo: view.topAnchor),
+            sep.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            sep.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            sep.heightAnchor.constraint(equalToConstant: 1),
+
+            titleLabel.topAnchor.constraint(equalTo: sep.bottomAnchor, constant: 6),
             titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
 
-            previewTextField.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
-            previewTextField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-            previewTextField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            scroll.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+
+        previewPane = view
         return view
     }
 
@@ -508,16 +568,30 @@ class PreferencesWindowController: NSWindowController,
     // MARK: - NSSplitViewDelegate (minimum sizes so divider is draggable)
 
     func splitView(_ sv: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt idx: Int) -> CGFloat {
-        if sv === rightVSplit { return max(proposed, 80) }   // content min 80 pt
-        return max(proposed, 180)                             // left pane min 180 pt
+        if sv === rightVSplit { return max(proposed, 80) }
+        return max(proposed, 180)
     }
 
     func splitView(_ sv: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt idx: Int) -> CGFloat {
         if sv === rightVSplit {
-            let available = sv.frame.height
-            return min(proposed, available - 60)              // preview min 60 pt
+            guard previewVisible else { return proposed }
+            return min(proposed, sv.frame.height - 60)
         }
         return min(proposed, 500)
+    }
+
+    func splitView(_ sv: NSSplitView, canCollapseSubview sub: NSView) -> Bool {
+        return sv === rightVSplit && sub === previewPane
+    }
+
+    @objc private func togglePreview() {
+        previewVisible = (previewToggleButton.state == .on)
+        if previewVisible {
+            let available = rightVSplit.frame.height
+            rightVSplit.setPosition(available * 0.68, ofDividerAt: 0)
+        } else {
+            rightVSplit.setPosition(rightVSplit.frame.height, ofDividerAt: 0)
+        }
     }
 
     // MARK: - NSOutlineViewDataSource
@@ -636,13 +710,13 @@ class PreferencesWindowController: NSWindowController,
         abbreviationModePopup.isEnabled = enabled
 
         guard let s = selectedSnippet else {
-            contentTextView.string      = ""
-            previewTextField.stringValue = ""
-            labelField.stringValue       = ""
+            setContent("")
+            previewTextView.string    = ""
+            labelField.stringValue    = ""
             abbreviationField.stringValue = ""
             return
         }
-        contentTextView.string        = s.content
+        setContent(s.content)
         labelField.stringValue        = s.label
         abbreviationField.stringValue = s.abbreviation
         contentTypePopup.selectItem(at: s.snippetType == 2 ? 1 : s.snippetType == 3 ? 2 : 0)
@@ -652,18 +726,38 @@ class PreferencesWindowController: NSWindowController,
 
     private func updatePreview() {
         guard let s = selectedSnippet else { return }
+        let previewText: String
         switch s.snippetType {
-        case 2: previewTextField.stringValue = "(AppleScript — run to see result)"
-        case 3: previewTextField.stringValue = "(JavaScript — run to see result)"
+        case 2, 3:
+            // For scripts, preview shows the script source (can't expand at edit time)
+            previewText = s.content
         default:
-            let expanded = MacroExpander.expand(s.content, abbreviation: s.abbreviation)
-            previewTextField.stringValue = expanded.trimmingCharacters(in: .newlines)
+            previewText = MacroExpander.expand(s.content, abbreviation: s.abbreviation)
         }
+        // Use textStorage for reliable NSTextView update
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]
+        previewTextView.textStorage?.setAttributedString(
+            NSAttributedString(string: previewText, attributes: attrs))
+    }
+
+    // Reliable content-textview setter: uses textStorage so the string always
+    // appears even on first display, and preserves the monospace font.
+    private func setContent(_ text: String) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
+            .foregroundColor: NSColor.labelColor,
+        ]
+        contentTextView.textStorage?.setAttributedString(
+            NSAttributedString(string: text, attributes: attrs))
     }
 
     // MARK: - Edit handlers
 
     func textDidChange(_ notification: Notification) {
+        guard let tv = notification.object as? NSTextView, tv === contentTextView else { return }
         guard let s = selectedSnippet else { return }
         let updated = mutate(s, content: contentTextView.string)
         selectedSnippet = updated
