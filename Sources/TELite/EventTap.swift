@@ -430,7 +430,9 @@ class EventTap {
     }
 
     private func checkAccessibility() -> Bool {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        // Check silently — our custom alert handles the guidance. Using prompt:true
+        // would open System Settings AND return false, causing a redundant double-dialog.
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false] as CFDictionary
         return AXIsProcessTrustedWithOptions(options)
     }
 
