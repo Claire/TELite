@@ -251,8 +251,14 @@ class EventTap {
         var range = CFRange(location: 0, length: 0)
         guard AXValueGetValue(rv as! AXValue, .cfRange, &range) else { return false }
 
+        // If the cursor is closer to the document start than the number of chars we
+        // need to delete, the AX tree hasn't settled yet (stale position).  Bail out
+        // so the caller falls through to the paste fallback instead of corrupting text
+        // at the wrong position.
+        guard range.location >= deleteCount else { return false }
+
         // Extend selection backward to cover the abbreviation chars already in the field
-        let newLocation = max(0, range.location - deleteCount)
+        let newLocation = range.location - deleteCount
         let newLength = deleteCount + range.length
         var newRange = CFRange(location: newLocation, length: newLength)
         guard let newRangeVal = AXValueCreate(.cfRange, &newRange) else { return false }
@@ -300,8 +306,12 @@ class EventTap {
             return copy
         } ?? []
 
-        // Select the abbreviation chars that are still in the field
+        // Select the abbreviation chars that are still in the field, then wait for the
+        // target app's event loop (Notes WKWebView, IntelliJ Java/AWT, etc.) to actually
+        // apply the selection before we paste — without this delay Cmd+V fires before the
+        // Shift+Left events are processed, leaving the selection unset.
         if deleteCount > 0 { selectPrecedingChars(deleteCount) }
+        let pasteDelay: DispatchTime = deleteCount > 0 ? .now() + 0.08 : .now()
 
         func doNextPart(_ idx: Int) {
             if idx >= textParts.count {
@@ -323,7 +333,7 @@ class EventTap {
                 doNextPart(idx + 1)
             }
         }
-        doNextPart(0)
+        DispatchQueue.main.asyncAfter(deadline: pasteDelay) { doNextPart(0) }
     }
 
     // Split "hello%key:tab%world" into (["hello","world"], ["tab"])

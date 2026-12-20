@@ -34,7 +34,9 @@ class MacroExpander {
     // %%date:FORMAT%% where FORMAT is strftime-style
     private static func expandDateMacros(_ input: String) -> String {
         var result = input
-        let pattern = #"%%date:([^%]*)%%"#
+        // Use .*? (non-greedy) so the format string inside %%date:...%% can itself
+        // contain % characters (e.g. %%date:%A, %B %e, %Y%%).
+        let pattern = #"%%date:(.*?)%%"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return result }
         let ns = result as NSString
         let matches = regex.matches(in: result, range: NSRange(location: 0, length: ns.length))
