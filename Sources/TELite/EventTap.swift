@@ -180,7 +180,15 @@ class EventTap {
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
                         let result = try ScriptRunner.run(snip)
-                        DispatchQueue.main.async { self.injectExpansion(result, deleteCount: deleteCount) }
+                        DispatchQueue.main.async {
+                            // Script output may itself contain fill-in macros (e.g. --ndmlink
+                            // outputs "[%fill:Link Text%](url)" — show the form before injecting)
+                            if FillInParser.hasFillIns(result) {
+                                self.handleFillIn(template: result, snippet: snip, deleteCount: deleteCount)
+                            } else {
+                                self.injectExpansion(result, deleteCount: deleteCount)
+                            }
+                        }
                     } catch {
                         DispatchQueue.main.async {
                             self.showError("Snippet '\(snip.label)' failed:\n\(error.localizedDescription)")
@@ -405,11 +413,11 @@ class EventTap {
         let src = CGEventSource(stateID: .combinedSessionState)
         if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true) {
             down.flags = .maskCommand
-            down.post(tap: .cgAnnotatedSessionEventTap)
+            down.post(tap: .cghidEventTap)
         }
         if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) {
             up.flags = .maskCommand
-            up.post(tap: .cgAnnotatedSessionEventTap)
+            up.post(tap: .cghidEventTap)
         }
     }
 
@@ -420,11 +428,11 @@ class EventTap {
         for _ in 0..<count {
             if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: true) {
                 down.flags = .maskShift
-                down.post(tap: .cgAnnotatedSessionEventTap)
+                down.post(tap: .cghidEventTap)
             }
             if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: false) {
                 up.flags = .maskShift
-                up.post(tap: .cgAnnotatedSessionEventTap)
+                up.post(tap: .cghidEventTap)
             }
         }
     }
@@ -434,11 +442,11 @@ class EventTap {
         for _ in 0..<count {
             if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Delete), keyDown: true) {
                 down.flags = []
-                down.post(tap: .cgAnnotatedSessionEventTap)
+                down.post(tap: .cghidEventTap)
             }
             if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Delete), keyDown: false) {
                 up.flags = []
-                up.post(tap: .cgAnnotatedSessionEventTap)
+                up.post(tap: .cghidEventTap)
             }
         }
     }
@@ -450,11 +458,11 @@ class EventTap {
         for _ in 0..<count {
             if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: true) {
                 down.flags = []
-                down.post(tap: .cgAnnotatedSessionEventTap)
+                down.post(tap: .cghidEventTap)
             }
             if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: false) {
                 up.flags = []
-                up.post(tap: .cgAnnotatedSessionEventTap)
+                up.post(tap: .cghidEventTap)
             }
         }
     }
@@ -472,11 +480,11 @@ class EventTap {
         guard let code = vk else { return }
         if let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true) {
             down.flags = []
-            down.post(tap: .cgAnnotatedSessionEventTap)
+            down.post(tap: .cghidEventTap)
         }
         if let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) {
             up.flags = []
-            up.post(tap: .cgAnnotatedSessionEventTap)
+            up.post(tap: .cghidEventTap)
         }
     }
 
