@@ -832,6 +832,7 @@ class PreferencesWindowController: NSWindowController,
         let updated = mutate(snippet, isEnabled: !snippet.isEnabled)
         if selectedSnippet?.id == snippet.id { selectedSnippet = updated }
         SnippetStore.shared.add(updated)
+        rebuildData()          // refresh groupedSnippets so the row redraws with the new isEnabled
         reloadRow(for: updated)
     }
 
