@@ -308,6 +308,22 @@ class EventTap {
         guard AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString,
                                            newRangeVal) == .success else { return false }
 
+        // Verify the range SET actually took effect. Safari/Chrome return .success for
+        // kAXSelectedTextRangeAttribute SET but don't apply it to the web content —
+        // "fake success". Detect this by reading the cursor back: if it didn't move to
+        // newLocation, the web element isn't accepting AX writes → bail out so the caller
+        // can try kAXValueAttribute injection instead.
+        var checkRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString,
+                                         &checkRef) == .success, let cr = checkRef {
+            var checkRange = CFRange(location: 0, length: 0)
+            AXValueGetValue(cr as! AXValue, .cfRange, &checkRange)
+            if checkRange.location != newLocation {
+                TELLog("[TELite] AX inject range-set unverified (fake success, browser?) — falling to value inject")
+                return false
+            }
+        }
+
         // Replace the selection with the expansion text
         guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString,
                                            expansion as CFTypeRef) == .success else {
