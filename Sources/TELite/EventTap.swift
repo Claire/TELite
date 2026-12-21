@@ -331,16 +331,17 @@ class EventTap {
             return false
         }
 
-        // Verify the text SET actually took effect. After real text replacement the
-        // selection collapses to a cursor (length=0). If a non-zero selection remains,
-        // Safari/Chrome accepted the call but didn't route it to WebContent — fake success.
+        // Verify the text SET actually took effect. After real text replacement, the
+        // selection collapses and the cursor advances past the expansion. If the selection
+        // is still non-zero AND at the original newLocation (i.e., nothing moved), the
+        // web content returned a fake success without applying the change.
         var postRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString,
                                           &postRef) == .success, let pr = postRef {
             var postRange = CFRange(location: 0, length: 0)
             AXValueGetValue(pr as! AXValue, .cfRange, &postRange)
-            if postRange.length > 0 {
-                TELLog("[TELite] AX inject text-set fake-success (sel=\(postRange.length)) — falling to value inject")
+            if postRange.length > 0 && postRange.location == newLocation {
+                TELLog("[TELite] AX inject text-set fake-success (loc=\(postRange.location) sel=\(postRange.length)) — falling to value inject")
                 return false
             }
         }
