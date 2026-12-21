@@ -1,5 +1,13 @@
 import Cocoa
 import Carbon.HIToolbox
+import os.log
+
+// os_log wrapper — %{public} prevents the unified-logging system from masking our
+// strings as <private> in Console.app, so debug messages are always readable.
+private let teLog = OSLog(subsystem: "com.telite.textexpanderlite", category: "expansion")
+private func TELLog(_ msg: @autoclosure () -> String) {
+    os_log("%{public}@", log: teLog, type: .info, msg())
+}
 
 // CGEvent tap callback — must be a C function (global in Swift)
 private func eventTapCallback(
@@ -143,7 +151,7 @@ class EventTap {
                     if preceding.isLetter || preceding.isNumber { continue }
                 }
             }
-            NSLog("[TELite] matched abbr='\(snippet.abbreviation)' mode=\(snippet.expandAfterMode) prefixCount=\(prefixCount)")
+            TELLog("[TELite] matched abbr='\(snippet.abbreviation)' mode=\(snippet.expandAfterMode) prefixCount=\(prefixCount)")
             buffer = ""
             injecting = true
             triggerExpansion(snippet: snippet, abbrevLength: length)
@@ -173,7 +181,7 @@ class EventTap {
                     self.handleFillIn(template: template, snippet: snip, deleteCount: deleteCount)
                 } else {
                     let expanded = MacroExpander.expand(template, abbreviation: snip.abbreviation)
-                    NSLog("[TELite] trigger abbr='\(snip.abbreviation)' template='\(template)' expanded='\(expanded)' deleteCount=\(deleteCount)")
+                    TELLog("[TELite] trigger abbr='\(snip.abbreviation)' template='\(template)' expanded='\(expanded)' deleteCount=\(deleteCount)")
                     self.injectExpansion(expanded, deleteCount: deleteCount)
                 }
             case 2, 3:
@@ -302,10 +310,10 @@ class EventTap {
         // Replace the selection with the expansion text
         guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString,
                                            expansion as CFTypeRef) == .success else {
-            NSLog("[TELite] AX inject FAILED for '\(expansion.prefix(40))'")
+            TELLog("[TELite] AX inject FAILED for '\(expansion.prefix(40))'")
             return false
         }
-        NSLog("[TELite] AX inject OK cursor=\(range.location) delete=\(deleteCount)")
+        TELLog("[TELite] AX inject OK cursor=\(range.location) delete=\(deleteCount)")
         return true
     }
 
@@ -313,6 +321,8 @@ class EventTap {
     // cursor position (removing deleteCount preceding chars), then writes it back.
     // Works in browsers (Safari/Chrome WebContent) and WKWebView apps where
     // kAXSelectedTextAttribute SET is not supported.
+    // SKIPPED for text-area / document-level elements (NSTextView) where setting the
+    // entire value would destroy existing document content.
     private func tryAXInjectValue(expansion: String, deleteCount: Int, cursorBack: Int) -> Bool {
         let systemWide = AXUIElementCreateSystemWide()
         var focusedAppRef: CFTypeRef?
@@ -325,14 +335,38 @@ class EventTap {
               let focused = focusedRef else { return false }
         let element = focused as! AXUIElement
 
-        // Read cursor position and current field value
+        // Only use value injection for single-line text field roles.
+        // kAXTextAreaRole (NSTextView, browser <textarea>) stores whole document content —
+        // setting kAXValueAttribute would replace everything, so we skip it.
+        var roleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
+           let role = roleRef as? String {
+            let safeRoles: Set<String> = [kAXTextFieldRole as String, kAXComboBoxRole as String,
+                                          "AXSearchField"]
+            guard safeRoles.contains(role) else {
+                TELLog("[TELite] AX value inject skipped — role=\(role)")
+                return false
+            }
+        }
+
+        // Read cursor position and current field value (handle both String and NSAttributedString)
         var rangeRef: CFTypeRef?
         var valueRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString,
                                             &rangeRef) == .success, let rv = rangeRef,
               AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString,
-                                            &valueRef) == .success, let currentValue = valueRef as? String
+                                            &valueRef) == .success
         else { return false }
+
+        let currentValue: String
+        if let str = valueRef as? String {
+            currentValue = str
+        } else if let attrStr = valueRef as? NSAttributedString {
+            currentValue = attrStr.string
+        } else {
+            TELLog("[TELite] AX value inject — unreadable value type")
+            return false
+        }
 
         var range = CFRange(location: 0, length: 0)
         AXValueGetValue(rv as! AXValue, .cfRange, &range)
@@ -346,7 +380,7 @@ class EventTap {
 
         guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString,
                                            newValue as CFTypeRef) == .success else {
-            NSLog("[TELite] AX value inject FAILED")
+            TELLog("[TELite] AX value inject FAILED")
             return false
         }
 
@@ -356,7 +390,7 @@ class EventTap {
         if let rangeVal = AXValueCreate(.cfRange, &newRange) {
             AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, rangeVal)
         }
-        NSLog("[TELite] AX value inject OK cursor=\(range.location) delete=\(deleteCount)")
+        TELLog("[TELite] AX value inject OK cursor=\(range.location) delete=\(deleteCount)")
         return true
     }
 
