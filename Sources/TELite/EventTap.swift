@@ -330,6 +330,21 @@ class EventTap {
             TELLog("[TELite] AX inject FAILED for '\(expansion.prefix(40))'")
             return false
         }
+
+        // Verify the text SET actually took effect. After real text replacement the
+        // selection collapses to a cursor (length=0). If a non-zero selection remains,
+        // Safari/Chrome accepted the call but didn't route it to WebContent — fake success.
+        var postRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString,
+                                          &postRef) == .success, let pr = postRef {
+            var postRange = CFRange(location: 0, length: 0)
+            AXValueGetValue(pr as! AXValue, .cfRange, &postRange)
+            if postRange.length > 0 {
+                TELLog("[TELite] AX inject text-set fake-success (sel=\(postRange.length)) — falling to value inject")
+                return false
+            }
+        }
+
         TELLog("[TELite] AX inject OK cursor=\(range.location) delete=\(deleteCount)")
         return true
     }
