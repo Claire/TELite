@@ -183,8 +183,8 @@ class PreferencesWindowController: NSWindowController,
         let newGroup    = toolItem("folder.badge.plus",       "New Group",    #selector(addGroup))
         let deleteItem  = toolItem("trash",                   "Delete",       #selector(deleteSelected))
         let importItem  = toolItem("square.and.arrow.down",   "Import",       #selector(importAction))
-        let expandAll   = toolItem("arrow.down.right.and.arrow.up.left", "Expand All",   #selector(expandAll))
-        let collapseAll = toolItem("arrow.up.left.and.arrow.down.right", "Collapse All", #selector(collapseAll))
+        let expandAll   = toolItem("arrow.up.left.and.arrow.down.right",   "Expand All",   #selector(expandAll))
+        let collapseAll = toolItem("arrow.down.right.and.arrow.up.left", "Collapse All", #selector(collapseAll))
 
         filterField = NSSearchField()
         filterField.placeholderString = "Filter"
@@ -291,8 +291,8 @@ class PreferencesWindowController: NSWindowController,
         }
 
         let addBtn  = smallBtn("plus",   "New Snippet", #selector(addSnippet))
-        let expBtn  = smallBtn("arrow.down.right.and.arrow.up.left", "Expand All",   #selector(expandAll))
-        let colBtn  = smallBtn("arrow.up.left.and.arrow.down.right", "Collapse All", #selector(collapseAll))
+        let expBtn  = smallBtn("arrow.up.left.and.arrow.down.right",   "Expand All",   #selector(expandAll))
+        let colBtn  = smallBtn("arrow.down.right.and.arrow.up.left", "Collapse All", #selector(collapseAll))
 
         bar.addSubview(addBtn)
         bar.addSubview(expBtn)
@@ -832,8 +832,11 @@ class PreferencesWindowController: NSWindowController,
         let updated = mutate(snippet, isEnabled: !snippet.isEnabled)
         if selectedSnippet?.id == snippet.id { selectedSnippet = updated }
         SnippetStore.shared.add(updated)
-        rebuildData()          // refresh groupedSnippets so the row redraws with the new isEnabled
-        reloadRow(for: updated)
+        rebuildData()
+        // Full reload required: reloadData(forRowIndexes:) passes the outline view's stale
+        // internal item (old struct) to viewFor, ignoring our updated groupedSnippets.
+        outlineView.reloadData()
+        restoreExpansionState()
     }
 
     // MARK: - Snippet mutation

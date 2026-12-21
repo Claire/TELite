@@ -159,9 +159,10 @@ class EventTap {
                 }
             }
             TELLog("[TELite] matched abbr='\(snippet.abbreviation)' mode=\(snippet.expandAfterMode) prefixCount=\(prefixCount)")
+            let typed = candidate   // actual chars the user typed (before clearing buffer)
             buffer = ""
             injecting = true
-            triggerExpansion(snippet: snippet, abbrevLength: length)
+            triggerExpansion(snippet: snippet, abbrevLength: length, typed: typed)
             return nil
         }
 
@@ -170,7 +171,7 @@ class EventTap {
 
     // MARK: - Expansion orchestration
 
-    private func triggerExpansion(snippet: Snippet, abbrevLength: Int) {
+    private func triggerExpansion(snippet: Snippet, abbrevLength: Int, typed: String = "") {
         let snip = snippet
         // The trigger key was suppressed; abbrevLength-1 chars are in the focused field.
         let deleteCount = abbrevLength - 1
@@ -188,6 +189,14 @@ class EventTap {
                     self.handleFillIn(template: template, snippet: snip, deleteCount: deleteCount)
                 } else {
                     let expanded = MacroExpander.expand(template, abbreviation: snip.abbreviation)
+                    // Skip if the expansion is identical to what the user actually typed
+                    // (e.g. case-insensitive autocorrect "THe"→"the" when user typed "the").
+                    // Injecting the same text would just cause visible flicker with no benefit.
+                    if expanded == typed {
+                        TELLog("[TELite] skipped no-op expansion for '\(typed)'")
+                        self.injecting = false
+                        return
+                    }
                     TELLog("[TELite] trigger abbr='\(snip.abbreviation)' template='\(template)' expanded='\(expanded)' deleteCount=\(deleteCount)")
                     self.injectExpansion(expanded, deleteCount: deleteCount)
                 }
