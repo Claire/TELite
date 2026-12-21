@@ -6,7 +6,8 @@ import os.log
 // strings as <private> in Console.app, so debug messages are always readable.
 private let teLog = OSLog(subsystem: "com.telite.textexpanderlite", category: "expansion")
 private func TELLog(_ msg: @autoclosure () -> String) {
-    os_log("%{public}@", log: teLog, type: .info, msg())
+    // .default level is always visible in Console.app without enabling "Include Info Messages"
+    os_log("%{public}@", log: teLog, type: .default, msg())
 }
 
 // CGEvent tap callback — must be a C function (global in Swift)
@@ -170,7 +171,7 @@ class EventTap {
 
         // Brief delay so the focused app's AX accessibility tree reflects the
         // keystrokes that arrived just before this trigger (the abbreviation chars).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
             guard let self else { return }
 
             switch snip.snippetType {
@@ -503,11 +504,11 @@ class EventTap {
         let src = CGEventSource(stateID: .combinedSessionState)
         if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true) {
             down.flags = .maskCommand
-            down.post(tap: .cghidEventTap)
+            down.post(tap: .cgAnnotatedSessionEventTap)
         }
         if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) {
             up.flags = .maskCommand
-            up.post(tap: .cghidEventTap)
+            up.post(tap: .cgAnnotatedSessionEventTap)
         }
     }
 
@@ -518,11 +519,11 @@ class EventTap {
         for _ in 0..<count {
             if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: true) {
                 down.flags = .maskShift
-                down.post(tap: .cghidEventTap)
+                down.post(tap: .cgAnnotatedSessionEventTap)
             }
             if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: false) {
                 up.flags = .maskShift
-                up.post(tap: .cghidEventTap)
+                up.post(tap: .cgAnnotatedSessionEventTap)
             }
         }
     }
@@ -532,11 +533,11 @@ class EventTap {
         for _ in 0..<count {
             if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Delete), keyDown: true) {
                 down.flags = []
-                down.post(tap: .cghidEventTap)
+                down.post(tap: .cgAnnotatedSessionEventTap)
             }
             if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Delete), keyDown: false) {
                 up.flags = []
-                up.post(tap: .cghidEventTap)
+                up.post(tap: .cgAnnotatedSessionEventTap)
             }
         }
     }
@@ -548,11 +549,11 @@ class EventTap {
         for _ in 0..<count {
             if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: true) {
                 down.flags = []
-                down.post(tap: .cghidEventTap)
+                down.post(tap: .cgAnnotatedSessionEventTap)
             }
             if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: false) {
                 up.flags = []
-                up.post(tap: .cghidEventTap)
+                up.post(tap: .cgAnnotatedSessionEventTap)
             }
         }
     }
@@ -570,11 +571,11 @@ class EventTap {
         guard let code = vk else { return }
         if let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true) {
             down.flags = []
-            down.post(tap: .cghidEventTap)
+            down.post(tap: .cgAnnotatedSessionEventTap)
         }
         if let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) {
             up.flags = []
-            up.post(tap: .cghidEventTap)
+            up.post(tap: .cgAnnotatedSessionEventTap)
         }
     }
 
