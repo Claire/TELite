@@ -245,12 +245,17 @@ class EventTap {
         let firstChunk = textParts.first ?? ""
         let remainingParts = Array(textParts.dropFirst())
 
-        // Try AX injection first (sets selection over the abbreviation and replaces it)
+        // 1st attempt: selection-based AX inject (native NSTextView, TextEdit, etc.)
         if tryAXInject(expansion: firstChunk, deleteCount: deleteCount) {
-            // AX succeeded — handle remaining %key: macros and trailing text chunks
             processRemainingParts(remainingParts, keyParts: keyParts, cursorBack: cursorBack)
+        // 2nd attempt: value-based AX inject (browsers, WKWebView apps, Drafts, etc.)
+        // Sets kAXValueAttribute directly — works where kAXSelectedTextAttribute write is blocked.
+        } else if remainingParts.isEmpty && keyParts.isEmpty,
+                  tryAXInjectValue(expansion: injectText, deleteCount: deleteCount,
+                                   cursorBack: cursorBack) {
+            injecting = false
         } else {
-            // AX failed (Chrome, Electron, etc.) — fall back to pasteboard paste
+            // Last resort: paste via clipboard
             pasteExpansion(text: injectText, deleteCount: deleteCount, cursorBack: cursorBack)
         }
     }
@@ -301,6 +306,57 @@ class EventTap {
             return false
         }
         NSLog("[TELite] AX inject OK cursor=\(range.location) delete=\(deleteCount)")
+        return true
+    }
+
+    // Value-based AX injection: reads kAXValueAttribute, splices the expansion in at the
+    // cursor position (removing deleteCount preceding chars), then writes it back.
+    // Works in browsers (Safari/Chrome WebContent) and WKWebView apps where
+    // kAXSelectedTextAttribute SET is not supported.
+    private func tryAXInjectValue(expansion: String, deleteCount: Int, cursorBack: Int) -> Bool {
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedAppRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide,
+              kAXFocusedApplicationAttribute as CFString, &focusedAppRef) == .success,
+              let focusedApp = focusedAppRef else { return false }
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(focusedApp as! AXUIElement,
+              kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let focused = focusedRef else { return false }
+        let element = focused as! AXUIElement
+
+        // Read cursor position and current field value
+        var rangeRef: CFTypeRef?
+        var valueRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString,
+                                            &rangeRef) == .success, let rv = rangeRef,
+              AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString,
+                                            &valueRef) == .success, let currentValue = valueRef as? String
+        else { return false }
+
+        var range = CFRange(location: 0, length: 0)
+        AXValueGetValue(rv as! AXValue, .cfRange, &range)
+        guard range.location >= deleteCount else { return false }
+
+        // Splice: remove deleteCount chars before cursor, insert expansion
+        let ns = currentValue as NSString
+        let before = ns.substring(to: range.location - deleteCount)
+        let after  = ns.substring(from: range.location)
+        let newValue = before + expansion + after
+
+        guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString,
+                                           newValue as CFTypeRef) == .success else {
+            NSLog("[TELite] AX value inject FAILED")
+            return false
+        }
+
+        // Position cursor: after expansion, then back for %| if needed
+        let insertEnd = (before as NSString).length + (expansion as NSString).length - cursorBack
+        var newRange = CFRange(location: max(0, insertEnd), length: 0)
+        if let rangeVal = AXValueCreate(.cfRange, &newRange) {
+            AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, rangeVal)
+        }
+        NSLog("[TELite] AX value inject OK cursor=\(range.location) delete=\(deleteCount)")
         return true
     }
 
