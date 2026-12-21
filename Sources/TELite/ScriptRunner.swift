@@ -101,6 +101,47 @@ class ScriptRunner {
         return String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
+    // MARK: - Shell script (shebang-based: Ruby, Python, bash, etc.)
+
+    static func runShellScript(_ source: String, abbreviation: String) throws -> String {
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("telite_\(UUID().uuidString)")
+        try source.write(to: tmpURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)],
+                                               ofItemAtPath: tmpURL.path)
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+
+        let proc = Process()
+        proc.executableURL = tmpURL
+        proc.arguments = []
+        // Pass abbreviation and inherit environment (needed for pbpaste, $HOME, etc.)
+        var env = ProcessInfo.processInfo.environment
+        env["TE_ABBREVIATION"] = abbreviation
+        proc.environment = env
+
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        proc.standardOutput = stdoutPipe
+        proc.standardError = stderrPipe
+
+        try proc.run()
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(10)) {
+            if proc.isRunning { proc.terminate() }
+        }
+        proc.waitUntilExit()
+
+        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+
+        guard proc.terminationStatus == 0 else {
+            let msg = String(data: errData, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Shell script failed"
+            throw ScriptError.javaScript(msg)
+        }
+        return String(data: outData, encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
     // MARK: - Dispatch
 
     static func run(_ snippet: Snippet) throws -> String {
@@ -108,7 +149,11 @@ class ScriptRunner {
         case 2:
             return try runAppleScript(snippet.content, abbreviation: snippet.abbreviation)
         case 3:
-            // Heuristic: JXA uses ObjC bridge APIs
+            // Shebang scripts (Ruby, Python, bash, etc.) — run as shell script
+            if snippet.content.hasPrefix("#!") {
+                return try runShellScript(snippet.content, abbreviation: snippet.abbreviation)
+            }
+            // JXA uses ObjC bridge APIs; otherwise pure JavaScript via JSContext
             let isJXA = snippet.content.contains("ObjC.") || snippet.content.contains("$.") ||
                         snippet.content.contains("Application(")
             if isJXA {

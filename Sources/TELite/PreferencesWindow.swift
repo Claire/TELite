@@ -733,7 +733,7 @@ class PreferencesWindowController: NSWindowController,
             // For scripts, preview shows the script source (can't expand at edit time)
             previewText = s.content
         default:
-            previewText = MacroExpander.expand(s.content, abbreviation: s.abbreviation)
+            previewText = MacroExpander.expandForPreview(s.content, abbreviation: s.abbreviation)
         }
         // Use textStorage for reliable NSTextView update
         let attrs: [NSAttributedString.Key: Any] = [

@@ -143,6 +143,7 @@ class EventTap {
                     if preceding.isLetter || preceding.isNumber { continue }
                 }
             }
+            NSLog("[TELite] matched abbr='\(snippet.abbreviation)' mode=\(snippet.expandAfterMode) prefixCount=\(prefixCount)")
             buffer = ""
             injecting = true
             triggerExpansion(snippet: snippet, abbrevLength: length)
@@ -172,6 +173,7 @@ class EventTap {
                     self.handleFillIn(template: template, snippet: snip, deleteCount: deleteCount)
                 } else {
                     let expanded = MacroExpander.expand(template, abbreviation: snip.abbreviation)
+                    NSLog("[TELite] trigger abbr='\(snip.abbreviation)' template='\(template)' expanded='\(expanded)' deleteCount=\(deleteCount)")
                     self.injectExpansion(expanded, deleteCount: deleteCount)
                 }
             case 2, 3:
@@ -194,13 +196,23 @@ class EventTap {
     // MARK: - Fill-in form
 
     private func handleFillIn(template: String, snippet: Snippet, deleteCount: Int) {
+        // Capture the editor app before the fill-in form steals focus
+        let originalApp = NSWorkspace.shared.frontmostApplication
         let vc = FillInWindowController()
         vc.show(template: template, snippetLabel: snippet.label) { [weak self] values in
             guard let self else { return }
-            guard let values else { return }
+            guard let values else {
+                // User cancelled — unlock injecting so normal typing resumes
+                self.injecting = false
+                return
+            }
             var text = FillInParser.substitute(template, values: values)
             text = MacroExpander.expand(text, abbreviation: snippet.abbreviation)
-            self.injectExpansion(text, deleteCount: deleteCount)
+            // Re-activate the original editor so AX/paste targets the right window
+            originalApp?.activate(options: .activateIgnoringOtherApps)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                self.injectExpansion(text, deleteCount: deleteCount)
+            }
         }
     }
 
@@ -210,19 +222,28 @@ class EventTap {
     // Fallback: Shift+Left select + Cmd+V paste (Chrome, Electron, etc.)
     // NOTE: injecting=true is already set by the caller (handle) before this runs.
     private func injectExpansion(_ text: String, deleteCount: Int) {
-        guard !text.isEmpty else { injecting = false; return }
+        // Handle %| cursor-placement marker: strip it out, remember how far back to move
+        var injectText = text
+        var cursorBack = 0
+        if let pipeRange = injectText.range(of: "%|") {
+            let after = String(injectText[pipeRange.upperBound...])
+            injectText = String(injectText[..<pipeRange.lowerBound]) + after
+            cursorBack = after.count
+        }
 
-        let (textParts, keyParts) = splitKeyMacros(text)
+        guard !injectText.isEmpty else { injecting = false; return }
+
+        let (textParts, keyParts) = splitKeyMacros(injectText)
         let firstChunk = textParts.first ?? ""
         let remainingParts = Array(textParts.dropFirst())
 
         // Try AX injection first (sets selection over the abbreviation and replaces it)
         if tryAXInject(expansion: firstChunk, deleteCount: deleteCount) {
             // AX succeeded — handle remaining %key: macros and trailing text chunks
-            processRemainingParts(remainingParts, keyParts: keyParts)
+            processRemainingParts(remainingParts, keyParts: keyParts, cursorBack: cursorBack)
         } else {
             // AX failed (Chrome, Electron, etc.) — fall back to pasteboard paste
-            pasteExpansion(text: text, deleteCount: deleteCount)
+            pasteExpansion(text: injectText, deleteCount: deleteCount, cursorBack: cursorBack)
         }
     }
 
@@ -267,15 +288,28 @@ class EventTap {
 
         // Replace the selection with the expansion text
         guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString,
-                                           expansion as CFTypeRef) == .success else { return false }
+                                           expansion as CFTypeRef) == .success else {
+            NSLog("[TELite] AX inject FAILED for '\(expansion.prefix(40))'")
+            return false
+        }
+        NSLog("[TELite] AX inject OK cursor=\(range.location) delete=\(deleteCount)")
         return true
     }
 
     // After AX injection of the first chunk, send any %key: macros and append trailing text
-    private func processRemainingParts(_ textParts: [String], keyParts: [String]) {
+    private func processRemainingParts(_ textParts: [String], keyParts: [String], cursorBack: Int = 0) {
         func doNext(_ idx: Int) {
             if idx >= keyParts.count && idx >= textParts.count {
-                injecting = false
+                if cursorBack > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                        self.moveCursorLeft(cursorBack)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                            self.injecting = false
+                        }
+                    }
+                } else {
+                    injecting = false
+                }
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -287,7 +321,16 @@ class EventTap {
             }
         }
         if keyParts.isEmpty && textParts.isEmpty {
-            injecting = false
+            if cursorBack > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                    self.moveCursorLeft(cursorBack)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                        self.injecting = false
+                    }
+                }
+            } else {
+                injecting = false
+            }
         } else {
             doNext(0)
         }
@@ -295,7 +338,7 @@ class EventTap {
 
     // Pasteboard fallback (Chrome, etc.): select backward then paste
     // NOTE: injecting=true already set by caller.
-    private func pasteExpansion(text: String, deleteCount: Int) {
+    private func pasteExpansion(text: String, deleteCount: Int, cursorBack: Int = 0) {
         let (textParts, keyParts) = splitKeyMacros(text)
         let pb = NSPasteboard.general
         let savedItems = pb.pasteboardItems?.map { item -> NSPasteboardItem in
@@ -315,10 +358,13 @@ class EventTap {
 
         func doNextPart(_ idx: Int) {
             if idx >= textParts.count {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    pb.clearContents()
-                    if !savedItems.isEmpty { pb.writeObjects(savedItems) }
-                    self.injecting = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    if cursorBack > 0 { self.moveCursorLeft(cursorBack) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        pb.clearContents()
+                        if !savedItems.isEmpty { pb.writeObjects(savedItems) }
+                        self.injecting = false
+                    }
                 }
                 return
             }
@@ -391,6 +437,22 @@ class EventTap {
                 down.post(tap: .cgAnnotatedSessionEventTap)
             }
             if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Delete), keyDown: false) {
+                up.flags = []
+                up.post(tap: .cgAnnotatedSessionEventTap)
+            }
+        }
+    }
+
+    // Move insertion point left without selecting (implements %| cursor placement)
+    private func moveCursorLeft(_ count: Int) {
+        guard count > 0 else { return }
+        let src = CGEventSource(stateID: .combinedSessionState)
+        for _ in 0..<count {
+            if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: true) {
+                down.flags = []
+                down.post(tap: .cgAnnotatedSessionEventTap)
+            }
+            if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: false) {
                 up.flags = []
                 up.post(tap: .cgAnnotatedSessionEventTap)
             }

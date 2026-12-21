@@ -11,10 +11,9 @@ class MacroExpander {
         // %%date:format%% — explicit date token
         result = expandDateMacros(result)
 
-        // Bare strftime content — TextExpander stores some date snippets as raw
-        // strftime strings (e.g. "%A %b %e, %Y") without the %%date:...%% wrapper.
-        // If the template consists entirely of strftime tokens and spaces/punctuation,
-        // apply strftime expansion to the remaining %X tokens.
+        // Bare strftime tokens (%B, %e, %Y, %I, %M, etc.)
+        // Per-token substitution: each token is independently formatted and replaced,
+        // so this works correctly even when mixed with fill-in macros or literal text.
         result = expandBareStrftimeTokens(result)
 
         // %clipboard
@@ -28,6 +27,35 @@ class MacroExpander {
 
         // %key: macros are left for the injection layer to emit as keystrokes
 
+        return result
+    }
+
+    // For preview display: expand macros and render fill-in tokens as (name) placeholders
+    // so the preview looks like TextExpander's own preview panel.
+    static func expandForPreview(_ template: String, abbreviation: String) -> String {
+        var result = expand(template, abbreviation: abbreviation)
+        // Replace remaining fill tokens with (name) placeholders — modern and legacy formats
+        // Modern: %filltext:name=NAME:...%  Legacy: %fill:NAME%
+        for (pat, nameExtractor) in [
+            (#"%fill(?:text|area|popup|part):([^%]*)%"#,
+             { (s: String) -> String in
+                 s.split(separator: ":").compactMap { p -> String? in
+                     let str = String(p)
+                     return str.hasPrefix("name=") ? String(str.dropFirst(5)) : nil
+                 }.first ?? s
+             } as (String) -> String),
+            (#"%fill:([^%:]+)%"#,
+             { (s: String) -> String in s } as (String) -> String),
+        ] {
+            guard let regex = try? NSRegularExpression(pattern: pat) else { continue }
+            let ns = result as NSString
+            let matches = regex.matches(in: result, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                let paramsStr = ns.substring(with: match.range(at: 1))
+                let name = nameExtractor(paramsStr)
+                result = (result as NSString).replacingCharacters(in: match.range, with: "(\(name))")
+            }
+        }
         return result
     }
 
@@ -53,61 +81,63 @@ class MacroExpander {
 
     // Convert strftime-style format to DateFormatter and format now
     private static func formatDate(strftimeFormat: String) -> String {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US")
-        // Map common strftime tokens to DateFormatter patterns
         var fmt = strftimeFormat
-        let mappings: [(String, String)] = [
-            ("%A", "EEEE"), ("%a", "EEE"),
-            ("%B", "MMMM"), ("%b", "MMM"),
-            ("%Y", "yyyy"), ("%y", "yy"),
-            ("%m", "MM"), ("%d", "dd"),
-            ("%e", "d"),
-            ("%H", "HH"), ("%I", "hh"), ("%l", "hh"),
-            ("%M", "mm"), ("%S", "ss"),
-            ("%p", "a"),
-            ("%Z", "zzz"),
-        ]
-        for (token, dfToken) in mappings {
+        for (token, dfToken) in strftimeMappings {
             fmt = fmt.replacingOccurrences(of: token, with: dfToken)
         }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US")
         df.dateFormat = fmt
         return df.string(from: Date())
     }
 
     // Expand bare strftime tokens that appear outside %%date:...%% wrappers.
-    // TextExpander 5 stores some date snippets as raw format strings.
+    // Uses per-token substitution so it works correctly with mixed literal text,
+    // fill-in macros, or any other non-strftime content in the same string.
     private static func expandBareStrftimeTokens(_ input: String) -> String {
-        // Only process if there are strftime-looking tokens and NO already-processed values
-        let strftimeTokens: [String] = ["%A", "%a", "%B", "%b", "%Y", "%y", "%m", "%d",
-                                         "%e", "%H", "%I", "%l", "%M", "%S", "%p", "%Z", "%1I"]
-        guard strftimeTokens.contains(where: { input.contains($0) }) else { return input }
-        // Skip if there are %% wrappers (already handled) or %key:/%clipboard/%snippet/%filltext
-        guard !input.contains("%%") && !input.contains("%key:") &&
-              !input.contains("%clipboard") && !input.contains("%snippet") &&
-              !input.contains("%fill") else { return input }
-
-        var result = input
-        // Handle %1I (12-hour without leading zero) — not in DateFormatter natively
-        result = result.replacingOccurrences(of: "%1I", with: "%I")  // map to padded, strip zero below
-        // Map strftime to DateFormatter tokens
-        let mappings: [(String, String)] = [
-            ("%A", "EEEE"), ("%a", "EEE"),
-            ("%B", "MMMM"), ("%b", "MMM"),
-            ("%Y", "yyyy"), ("%y", "yy"),
-            ("%m", "MM"), ("%d", "dd"), ("%e", "d"),
-            ("%H", "HH"), ("%I", "hh"), ("%l", "hh"),
-            ("%M", "mm"), ("%S", "ss"),
-            ("%p", "a"), ("%Z", "zzz"),
-        ]
-        for (token, dfToken) in mappings {
-            result = result.replacingOccurrences(of: token, with: dfToken)
+        guard strftimeMappings.contains(where: { input.contains($0.0) }) || input.contains("%1I") else {
+            return input
         }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US")
-        df.dateFormat = result
-        return df.string(from: Date())
+        // Skip if there are %% wrappers (already handled) or other special macros
+        guard !input.contains("%%") && !input.contains("%key:") &&
+              !input.contains("%clipboard") && !input.contains("%snippet") else { return input }
+
+        let now = Date()
+        let locale = Locale(identifier: "en_US")
+
+        // %1I — 12-hour without leading zero (non-standard, map to "h" format)
+        var result = input
+        if result.contains("%1I") {
+            result = result.replacingOccurrences(of: "%1I", with: dateString(format: "h", date: now, locale: locale))
+        }
+
+        // Replace each strftime token with its formatted value independently
+        for (token, dfFormat) in strftimeMappings {
+            if result.contains(token) {
+                result = result.replacingOccurrences(of: token, with: dateString(format: dfFormat, date: now, locale: locale))
+            }
+        }
+        return result
     }
+
+    private static func dateString(format: String, date: Date, locale: Locale) -> String {
+        let df = DateFormatter()
+        df.locale = locale
+        df.dateFormat = format
+        return df.string(from: date)
+    }
+
+    private static let strftimeMappings: [(String, String)] = [
+        ("%A", "EEEE"), ("%a", "EEE"),
+        ("%B", "MMMM"), ("%b", "MMM"),
+        ("%Y", "yyyy"), ("%y", "yy"),
+        ("%m", "MM"), ("%d", "dd"),
+        ("%e", "d"),
+        ("%H", "HH"), ("%I", "hh"), ("%l", "hh"),
+        ("%M", "mm"), ("%S", "ss"),
+        ("%p", "a"),
+        ("%Z", "zzz"),
+    ]
 
     private static func expandSnippetMacros(_ input: String, depth: Int) -> String {
         var result = input
