@@ -18,6 +18,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !EventTap.shared.start() {
             showAccessibilityNeededAlert()
         }
+
+        showPreferences()
     }
 
     // Re-open from Dock: show Snippets window
