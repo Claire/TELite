@@ -1,6 +1,6 @@
 import Foundation
 
-struct Snippet: Identifiable {
+struct Snippet: Identifiable, Codable {
     let id: String
     let abbreviation: String
     let content: String
@@ -26,29 +26,52 @@ class SnippetStore {
     private var index: [String: Snippet] = [:]
     private(set) var longestAbbreviationLength = 0
 
+    private static let storageURL: URL = {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = support.appendingPathComponent("TELite")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("snippets.json")
+    }()
+
     private init() {
         let saved = UserDefaults.standard.stringArray(forKey: "TELite.disabledGroups") ?? []
         disabledGroups = Set(saved)
     }
 
-    func load(_ newSnippets: [Snippet]) {
-        snippets = newSnippets
+    // MARK: - Persistence
+
+    func loadFromDisk() {
+        guard let data = try? Data(contentsOf: Self.storageURL),
+              let decoded = try? JSONDecoder().decode([Snippet].self, from: data),
+              !decoded.isEmpty else { return }
+        snippets = decoded
         rebuildIndex()
     }
 
-    func match(buffer: String) -> Snippet? {
-        index[buffer.lowercased()] ?? index[buffer]
+    private func saveToDisk() {
+        guard let data = try? JSONEncoder().encode(snippets) else { return }
+        try? data.write(to: Self.storageURL, options: .atomic)
+    }
+
+    // MARK: - Mutations (each saves to disk)
+
+    func load(_ newSnippets: [Snippet]) {
+        snippets = newSnippets
+        rebuildIndex()
+        saveToDisk()
     }
 
     func add(_ snippet: Snippet) {
         snippets.removeAll { $0.id == snippet.id }
         snippets.append(snippet)
         rebuildIndex()
+        saveToDisk()
     }
 
     func remove(id: String) {
         snippets.removeAll { $0.id == id }
         rebuildIndex()
+        saveToDisk()
     }
 
     func setGroup(_ name: String, enabled: Bool) {
@@ -56,6 +79,12 @@ class SnippetStore {
         else        { disabledGroups.insert(name) }
         UserDefaults.standard.set(Array(disabledGroups), forKey: "TELite.disabledGroups")
         rebuildIndex()
+    }
+
+    // MARK: - Lookup
+
+    func match(buffer: String) -> Snippet? {
+        index[buffer.lowercased()] ?? index[buffer]
     }
 
     func isEffectivelyEnabled(_ snippet: Snippet) -> Bool {

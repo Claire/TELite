@@ -101,6 +101,12 @@ class EventTap {
             return Unmanaged.passRetained(event)
         }
 
+        // Don't expand inside TELite's own UI (filter, abbreviation field, content editor)
+        if NSRunningApplication.current.isActive {
+            buffer = ""
+            return Unmanaged.passRetained(event)
+        }
+
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         let flags = event.flags
 

@@ -11,6 +11,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupMainMenu()
         setupAppIcon()
         setupStatusBarItem()
+        // Restore previously saved snippets (includes user-added ones) before auto-importing
+        SnippetStore.shared.loadFromDisk()
         autoImportIfNeeded()
 
         if !EventTap.shared.start() {
