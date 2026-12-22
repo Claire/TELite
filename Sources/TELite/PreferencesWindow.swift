@@ -1060,14 +1060,21 @@ class AbbreviationBadge: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let alpha: CGFloat = dimmed ? 0.35 : 0.75
-        let bgColor = NSColor(white: 0.45, alpha: alpha)
-        bgColor.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8)
+        if dimmed {
+            NSColor.secondaryLabelColor.withAlphaComponent(0.18).setFill()
+            path.fill()
+            NSColor.secondaryLabelColor.withAlphaComponent(0.5).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        } else {
+            NSColor(white: 0.45, alpha: 0.75).setFill()
+            path.fill()
+        }
 
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .regular),
-            .foregroundColor: NSColor.white.withAlphaComponent(dimmed ? 0.5 : 1.0),
+            .foregroundColor: dimmed ? NSColor.secondaryLabelColor : NSColor.white,
         ]
         let str = NSAttributedString(string: truncated, attributes: attrs)
         let sz  = str.size()
